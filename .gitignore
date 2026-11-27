@@ -1,0 +1,14 @@
+# Local virtual environment
+.venv/
+
+# Secrets (never commit real keys)
+.env
+
+# Runtime data and logs (mounted as Docker volumes)
+data/
+logs/
+
+# Python caches and tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
