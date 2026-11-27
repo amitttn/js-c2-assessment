@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The committed `EVALUATION_REPORT.md` is an offline run; live results are pending. Phase 9 is listed in `PLAN.md`.
+> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The committed `EVALUATION_REPORT.md` is an offline run; live results are pending. Still open: a live evaluation run, a `docker build` and `docker compose up` check, and the demo recording (Phase 9).
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–7)
+## Folder Structure (Phases 1–8)
 
 ```text
 app/
@@ -46,7 +46,8 @@ scripts/
 ├── evaluate.py          # Evaluation runner: parses test_questions_all.md, writes EVALUATION_REPORT.md (Phase 8)
 └── evaluation_facts.py  # Hand-written key facts and Part C citations for the runner (Phase 8)
 tests/
-├── conftest.py
+├── conftest.py          # Shared fixtures: answer key (`bank`) and a hashing-index `eval_settings`
+├── fakes.py             # Hashing embeddings and scripted chat model (no network)
 ├── test_config.py
 ├── test_llm_adapter.py
 ├── test_auth.py
@@ -57,7 +58,6 @@ tests/
 ├── test_agent_graph.py  # LangGraph routing, rewrite limit, citation grounding, prompt safety
 ├── test_mcp_server.py   # /mcp auth, three tools, team isolation, A1/A2 checks, audit (Phase 6)
 ├── test_docker_config.py  # Dockerfile, .dockerignore, compose security invariants (Phase 7)
-├── conftest.py          # Shared fixtures: answer key (`bank`) and a hashing-index `eval_settings`
 ├── test_evaluate.py     # Evaluation parser, citation and fact rules, offline runs (Phase 8)
 └── test_auth_and_acl.py # Attacks A1-A6 and parallel REST/MCP team isolation with audit check (Phase 8)
 EVALUATION_REPORT.md     # Evaluation output (written by `python -m scripts.evaluate`)
@@ -100,7 +100,7 @@ python -m pytest -q
 | `HR_API_KEY`, `FINANCE_API_KEY`, `EMPLOYEES_API_KEY` | One API key per team (secrets). An empty value disables that team. |
 | `DATA_DIR`, `DOCS_DIR`, `LOG_DIR` | Index/DB, knowledge base, and audit log locations. |
 
-## Security Invariants (Phases 1-2)
+## Security Invariants
 
 - API keys are read from the environment. They are never hardcoded and never logged. `SecretStr` keeps them out of `repr`.
 - Key comparison uses `hmac.compare_digest`. Empty or whitespace-only keys never match, and disabled teams are absent from the mapping.
@@ -251,7 +251,7 @@ score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap
 
 - 30 offline tests in `tests/test_retrieval.py`. They use a deterministic hashing embedder, so the suite makes no network calls.
 - Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. Employee and finance keys never receive HR-only documents for salary or disciplinary queries.
-- Real-embedding retrieval accuracy against the answer key is measured in Phase 8.
+- Real-embedding retrieval accuracy against the answer key is measured by the Phase 8 runner (`python -m scripts.evaluate --live`). This is pending; see Phase 8.
 
 ## LangGraph Workflow and `POST /ask` (Phase 5)
 
@@ -345,7 +345,7 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 - **No relevance floor in retrieval.** Retrieval always returns up to `top_k` sections. "Not in the documents" is decided by the LLM check (`validate_evidence`), as agreed. A deterministic gate is a possible later addition. The MCP `search_knowledge` tool uses the same check (see Phase 6).
 - **Strict refusals on partial answers.** Decided by the project owner: test question 42 gets the standard refusal, not the handbook's §17.7 points. Checked live (table above) and by `test_general_key_never_gets_hr_disciplinary_text_even_if_model_says_sufficient`.
 - **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
-- **Eval not yet run.** Accuracy against `test_questions_all.md` is measured in Phase 8.
+- **Live accuracy not yet measured.** The offline Phase 8 run does not call Gemini. Accuracy against `test_questions_all.md` with real answers is pending the live run (see Phase 8).
 
 ### Phase 5 review fix (auth before body)
 
@@ -416,7 +416,7 @@ Claude Desktop starts a local stdio bridge, `mcp-remote`, which forwards to `/mc
 ### Known limits (Phase 6)
 
 - **Judged as a set.** The evidence check looks at all top-5 excerpts together, so a weak excerpt can appear beside a strong one. For example, the "annual leave" search also returns an Employee Handbook section. The answer is still correct, and the access rule holds.
-- **Before this change (history):** MCP search returned the best authorized sections even when they were weak matches. A finance query for "salary bands" returned handbook sections. The LLM evidence check now runs on this path too, so the refusal matches `POST /ask`.
+- **Earlier MCP behaviour:** before the evidence check was added to this path, search returned the best authorized sections even when they were weak matches. For example, a finance query for "salary bands" returned handbook sections. The same LLM evidence check now runs on MCP search, so its refusal matches `POST /ask`.
 - **No MCP Inspector run.** The `mcp-remote` bridge check covers the same path.
 
 ## Docker Packaging (Phase 7)
@@ -524,7 +524,7 @@ python -m pytest -q
 
 Phases 1–8: **224** tests (178 from Phases 1–6, 15 from Phase 7, 31 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
-## Notes for Later Phases
+## Implementation Notes
 
 - `langchain-google-genai` 4.x returns chat `content` as a list of content blocks. Phase 5 avoids this by using `with_structured_output` for every LLM step, so no text extraction is needed.
 - Embedding dimension is 3072 by default. The FAISS index dimension and `index_metadata` must use the same value.

@@ -385,6 +385,8 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 9: Final Review & Demo Preparation
 
+**Status: partly done.** README reviewed against the code (paths, env vars, Mermaid graph, adapter steps, test list); stale phase labels and duplicate tree entries fixed; suite still 224 passed. Open: live evaluation (needs team keys in `.env` and approval), Docker build/up check (needs Docker daemon), and the screen recording (user-made, skipped for now).
+
 1. **Final `README.md` Polish:** Review `README.md` end-to-end as an LLM/human reviewer—verify all paths, env vars, Mermaid graph diagram, adapter instructions, and evaluation metrics match the final code.
 2. **4–5 Minute Screen Recording:**
    - Postman `POST /ask` across `HR`, `Finance`, and `Employees` keys (citations + `"I don't know"` refusal).
