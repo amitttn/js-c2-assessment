@@ -7,15 +7,17 @@ fields only (no API keys, no document body text). Queries are sanitized inside
 
 import json
 import logging
+import re
 import sys
 import threading
 import unicodedata
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app.core.config import get_settings
+from app.core.config import configured_team_keys, get_settings
 from app.core.constants import (
     INTERFACE_MCP,
     INTERFACE_REST,
@@ -37,6 +39,8 @@ VALID_OUTCOMES = frozenset({OUTCOME_SUCCESS, OUTCOME_NOT_FOUND, OUTCOME_UNAUTHOR
 VALID_TEAMS = frozenset({TEAM_HR, TEAM_FINANCE, TEAM_EMPLOYEES, TEAM_ANONYMOUS})
 
 _logger = logging.getLogger("secure_kb.audit")
+_BEARER_TOKEN_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_REDACTED = "[REDACTED]"
 
 
 class _StdoutHandler(logging.Handler):
@@ -80,16 +84,38 @@ def sanitize_query(text: str, max_chars: int = MAX_QUERY_CHARS) -> str:
     return collapsed[:max_chars].rstrip()
 
 
+def redact_secrets(text: str, secrets: Iterable[str]) -> str:
+    """Replace configured API keys and any `Bearer <token>` pair in free text.
+
+    WHY: users sometimes paste their key into a question. The key must never reach
+    `audit.jsonl`, even though the question itself is logged.
+
+    Args:
+        text: Raw query text.
+        secrets: Raw API key values to remove. Empty values are ignored.
+
+    Returns:
+        The text with every secret and bearer token replaced by `[REDACTED]`.
+    """
+    redacted = _BEARER_TOKEN_RE.sub(f"Bearer {_REDACTED}", text)
+    # WHY: longest first, so a key that contains a shorter key is fully removed.
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        redacted = redacted.replace(secret, _REDACTED)
+    return redacted
+
+
 class AuditLogger:
     """Appends one JSON object per line to `<log_dir>/audit.jsonl` and to stdout.
 
     Args:
         log_dir: Directory for the audit file. Created if it does not exist.
+        secrets: Raw API key values to redact from every logged query.
     """
 
-    def __init__(self, log_dir: Path) -> None:
+    def __init__(self, log_dir: Path, secrets: Iterable[str] = ()) -> None:
         log_dir.mkdir(parents=True, exist_ok=True)
         self._path = log_dir / AUDIT_FILENAME
+        self._secrets = tuple(s for s in secrets if s)
         # WHY: the lock keeps lines from interleaving when threads log at the same time.
         self._lock = threading.Lock()
         _ensure_stdout_handler()
@@ -137,7 +163,7 @@ class AuditLogger:
             "interface": interface,
             "team": team,
             "tool": tool,
-            "query": sanitize_query(query),
+            "query": sanitize_query(redact_secrets(query, self._secrets)),
             "outcome": outcome,
             "citations": list(citations or []),
         }
@@ -156,4 +182,6 @@ def get_audit_logger() -> AuditLogger:
     Returns:
         The cached `AuditLogger` instance.
     """
-    return AuditLogger(get_settings().log_dir)
+    settings = get_settings()
+    secrets = [secret.get_secret_value() for secret in configured_team_keys(settings).values()]
+    return AuditLogger(settings.log_dir, secrets=secrets)

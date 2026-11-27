@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.audit import MAX_QUERY_CHARS, AuditLogger, sanitize_query
+from app.core.audit import MAX_QUERY_CHARS, AuditLogger, redact_secrets, sanitize_query
 
 REQUIRED_FIELDS = {"timestamp", "interface", "team", "tool", "query", "outcome", "citations"}
 
@@ -113,3 +113,35 @@ def test_sanitize_query_truncates_to_limit() -> None:
 
     assert len(result) <= MAX_QUERY_CHARS
     assert not result.endswith(" ")
+
+
+def test_record_redacts_pasted_api_key_from_query(tmp_path: Path) -> None:
+    """A key pasted into a question never reaches the audit file or stdout."""
+    logger = AuditLogger(tmp_path / "logs", secrets=["hr-test-value"])
+    logger.record(
+        interface="rest",
+        team="hr",
+        tool="POST /ask",
+        query="my key is hr-test-value, what is leave?",
+        outcome="success",
+    )
+
+    text = logger.path.read_text(encoding="utf-8")
+    assert "hr-test-value" not in text
+    assert "[REDACTED]" in text
+
+
+def test_redact_secrets_removes_bearer_tokens_and_ignores_empty_secrets() -> None:
+    """Any `Bearer <token>` pair is redacted, and an empty secret never blanks the text."""
+    result = redact_secrets("use Bearer abc123 now", secrets=["", "   "])
+
+    assert "abc123" not in result
+    assert result == "use Bearer [REDACTED] now"
+
+
+def test_redact_secrets_handles_overlapping_secrets() -> None:
+    """A long key containing a shorter key is fully removed (longest match first)."""
+    result = redact_secrets("value=key-long-secret", secrets=["key", "key-long-secret"])
+
+    assert "secret" not in result
+    assert "key" not in result

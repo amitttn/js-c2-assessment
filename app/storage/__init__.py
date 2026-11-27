@@ -1,0 +1,1 @@
+"""Persistence layer: SQLite metadata and FAISS vector index."""
