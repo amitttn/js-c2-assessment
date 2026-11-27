@@ -231,3 +231,22 @@ def test_app_refuses_to_start_without_index(tmp_path: Path, settings: Settings) 
     with pytest.raises(FileNotFoundError):
         with TestClient(app):
             pass
+
+
+def test_injected_settings_and_audit_reach_rest_without_manual_overrides(settings: Settings) -> None:
+    """Regression: `create_app(settings=..., audit=...)` must govern `POST /ask` auth and audit too.
+
+    WHY: before the fix, REST read the global `.env` settings and the global audit log, so a caller
+    that injected its own settings got the wrong keys and an audit line in the wrong file.
+    """
+    model = ScriptedChatModel(responder=ScriptedAnswers(evidence=[False]))
+    app = create_app(
+        settings=settings,
+        adapter=HashingAdapter(chat_model=model),
+        audit=AuditLogger(settings.log_dir, secrets=_ALL_KEYS),
+    )
+    with TestClient(app) as client:
+        response = client.post("/ask", json={"question": "What is the dress code?"}, headers=_auth(EMPLOYEES_KEY))
+    assert response.status_code == 200
+    assert response.json()["team"] == "employees"
+    assert _audit_entries(settings)[-1]["team"] == "employees"

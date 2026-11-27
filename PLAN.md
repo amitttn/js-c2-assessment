@@ -352,6 +352,8 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 8: Security Tests, Integration Tests & Dynamic Evaluation
 
+**Status: built; offline evaluation run committed, live run pending team keys and quota approval.** Decisions that change the steps below: answer checks use hand-written key facts (`scripts/evaluation_facts.py`), because the expected answers are prose. Citations are parsed from the answer key, and Part C's section numbers are listed by hand. The runner calls the app in-process. The live checks (`--live`) and Part G (chunking experiment) are separate from the offline checks, so offline runs make no Gemini calls. Fixing `create_app` so injected settings reach `POST /ask` was required for the revocation test to be valid. Details are in `README.md`.
+
 ### Step 8.1 — Comprehensive Pytest Suite (`tests/`)
 - `tests/test_llm_adapter.py`: Verify `ModelProviderAdapter` contract and switching providers via `LLM_PROVIDER` without modifying LangGraph/retrieval.
 - `tests/test_ingestion.py`:

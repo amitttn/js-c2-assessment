@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from langchain_core.embeddings import Embeddings, FakeEmbeddings
 
+from app.core.auth import AuthContext
 from app.core.config import Settings
 from app.core.constants import SCOPE_ALL, TEAM_FINANCE, TEAM_HR
 from app.core.text import slugify, version_to_suffix
@@ -23,6 +24,7 @@ from app.services.ingestion import (
     run_ingestion,
     split_section_chunks,
 )
+from app.services.retrieval import KnowledgeIndex, search_authorized_knowledge
 from app.storage.db import METADATA_FILENAME, MetadataRepository
 from app.storage.vector_store import FaissVectorStore, FAISS_INDEX_FILENAME
 
@@ -369,3 +371,13 @@ def test_index_metadata_records_vector_count(docs_dir: Path, data_tmp: Path, ing
 
     assert int(repo.get_index_metadata()["vector_count"]) == stats.vectors == repo.count_faiss_vectors()
     assert faiss.read_index(str(data_tmp / FAISS_INDEX_FILENAME)).ntotal == stats.vectors
+
+def test_only_active_leave_policy_version_is_searchable(docs_dir: Path, data_tmp: Path, ingest_adapter: FakeIngestAdapter) -> None:
+    """v1 is stored but never embedded, so no search can return it, whatever the query (Phase 8)."""
+    run_ingestion(docs_dir=docs_dir, data_dir=data_tmp, adapter=ingest_adapter)
+    index = KnowledgeIndex.load(data_tmp, ingest_adapter)
+    auth = AuthContext(team="hr", key_label="hr_key")
+    for query in ("annual leave carry over", "leave entitlement days", "old version 20 days of leave"):
+        results = search_authorized_knowledge(index, auth, query, top_k=5)
+        assert results
+        assert all(r["source_filename"] != "hr_leave_policy_v1.md" for r in results)

@@ -73,6 +73,13 @@ def create_app(
     app = FastAPI(title="Secure Knowledge Assistant", lifespan=lifespan)
     app.include_router(rest_router)
     app.add_route(MCP_PATH, BearerAuthGuard(mcp_app, resolve_settings, resolve_audit))
+    # WHY: an injected settings or audit object must reach the REST dependencies too, not only the
+    # MCP guard. Otherwise `POST /ask` would authenticate against the global `.env` and write its
+    # audit lines to the global log, ignoring the object the caller passed in.
+    if settings is not None:
+        app.dependency_overrides[get_settings] = lambda: settings
+    if audit is not None:
+        app.dependency_overrides[get_audit_logger] = lambda: audit
     return app
 
 
