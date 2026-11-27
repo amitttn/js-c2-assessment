@@ -335,6 +335,8 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 7: Docker Compose & Persistence
 
+**Status: implemented; live `docker compose up` pending a running Docker daemon.** Decisions that change the steps below: the index is built on the host and baked into the image (no `./data` volume, and ingest does not run inside Docker, so startup cannot fail on a missing index); the container runs as non-root UID 1000; the port is published on `127.0.0.1` only; `.dockerignore` excludes `.env*`, `.venv`, `tests`, and `logs`. Details are in `README.md`.
+
 ### Step 7.1 — `Dockerfile` & `docker-compose.yml`
 - `Dockerfile`: Python 3.14-slim (matches the local `.venv`), install `requirements.txt`, copy `app/`, `scripts/`, `docs/` (excluding `.venv`, `.env`, `tests` or keeping runtime clean).
 - `docker-compose.yml`:

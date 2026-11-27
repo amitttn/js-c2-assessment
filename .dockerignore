@@ -1,0 +1,16 @@
+# WHY: secrets and local state must never enter the image. `.env*` covers `.env` and `.env.example`.
+.env*
+.git
+.gitignore
+.venv
+.pytest_cache
+.claude
+.cursor
+logs
+tests
+test_questions_all.md
+PLAN.md
+README.md
+scope.txt
+**/__pycache__
+**/*.py[cod]

@@ -1,0 +1,19 @@
+# Single-service stack. The knowledge index in data/ is baked into the image at build time,
+# so run `python -m scripts.ingest` on the host before `docker compose up --build`.
+services:
+  api:
+    build: .
+    image: secure-knowledge-assistant:latest
+    # WHY: the API keys and Gemini key come from the host's .env at runtime. They are never in the image.
+    env_file: .env
+    ports:
+      # WHY: bound to localhost so the API is not exposed on the LAN.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # WHY: audit logs must survive container restarts and rebuilds.
+      - ./logs:/app/logs
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

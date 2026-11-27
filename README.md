@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–6 complete (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, and the MCP server at `/mcp`). Later phases are listed in `PLAN.md`.
+> **Status:** Phases 1–7 complete (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, and Docker packaging). Later phases are listed in `PLAN.md`.
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–6)
+## Folder Structure (Phases 1–7)
 
 ```text
 app/
@@ -53,9 +53,13 @@ tests/
 ├── test_retrieval.py    # Reranker, ACL isolation, pool expansion, dedupe, section lookup
 ├── test_rest_ask.py     # POST /ask contract, auth-before-body, audit, refusals (Phase 5)
 ├── test_agent_graph.py  # LangGraph routing, rewrite limit, citation grounding, prompt safety
-└── test_mcp_server.py   # /mcp auth, three tools, team isolation, A1/A2 checks, audit (Phase 6)
+├── test_mcp_server.py   # /mcp auth, three tools, team isolation, A1/A2 checks, audit (Phase 6)
+└── test_docker_config.py  # Dockerfile, .dockerignore, compose security invariants (Phase 7)
 docs/                    # Knowledge base (read-only source)
-data/                    # metadata.db + chunks.index (gitignored; created by ingest)
+data/                    # metadata.db + chunks.index (gitignored; built on the host, copied into the image)
+Dockerfile               # Python 3.14-slim image, non-root user, bakes in app/, scripts/, docs/, data/
+docker-compose.yml       # Single `api` service on 127.0.0.1:8000, env_file .env, logs volume
+.dockerignore            # Keeps .env, .venv, tests, and logs out of the build context
 requirements.txt
 pytest.ini
 .env.example
@@ -409,9 +413,37 @@ Claude Desktop starts a local stdio bridge, `mcp-remote`, which forwards to `/mc
 - **Before this change (history):** MCP search returned the best authorized sections even when they were weak matches. A finance query for "salary bands" returned handbook sections. The LLM evidence check now runs on this path too, so the refusal matches `POST /ask`.
 - **No MCP Inspector run.** The `mcp-remote` bridge check covers the same path.
 
-## Testing
-- **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
-- **Eval not yet run.** Accuracy against `test_questions_all.md` is measured in Phase 8.
+## Docker Packaging (Phase 7)
+
+The API ships as one image. The knowledge index is built on the host and copied in with the source, so the container needs no ingest step to start.
+
+```bash
+cp .env.example .env                # fill in real values. Never commit .env.
+source .venv/bin/activate
+python -m scripts.ingest            # builds data/ on the host (calls Gemini; skip if data/ is current)
+docker compose up --build -d        # builds the image and starts the api service
+curl http://127.0.0.1:8000/health   # {"status":"ok"}
+docker compose logs -f api          # startup errors show here
+docker compose down                 # stop
+```
+
+- **Index is baked in.** `data/` is copied at build time. After re-ingesting, run `docker compose up --build -d` again.
+- **Startup fails fast.** The container exits if `data/` is missing, or if the index was built with a different `GEMINI_EMBEDDING_MODEL` than `.env` (see `KnowledgeIndex.load`). `restart: unless-stopped` retries the start.
+- **Runs as non-root.** The `app` user has UID/GID 1000. Application code is owned by root, so the process cannot modify it. `logs/` is bind-mounted and must be writable by UID 1000 (`sudo chown 1000:1000 logs` if your host UID differs).
+- **Localhost only.** The port is published as `127.0.0.1:8000:8000`, so the API is not exposed on the LAN.
+- **Hardened.** `cap_drop: ALL` and `no-new-privileges`. The image's HEALTHCHECK polls `GET /health`.
+- **Secrets stay out of the image.** `.env` is read at runtime through `env_file`. `.dockerignore` excludes `.env*`, `.venv`, `tests`, and `logs`. No API key appears in the Dockerfile or in any build layer.
+- **Image confidentiality.** The image contains all of `docs/` and `data/`, including HR and Finance content. Access control is enforced at runtime by the server, not by the image. Do not push the image to a public registry.
+- **Claude Desktop** still connects to `http://localhost:8000/mcp` through `mcp-remote`, as in Phase 6.
+
+**Deviation from `PLAN.md` Phase 7:** the plan mounted `./data:/app/data` and ran ingest inside the container with `docker compose exec`. That fails on a fresh clone, because the API exits when no index exists. The index is now baked in at build time, and ingest runs on the host.
+
+### Checks for Phase 7
+
+- `tests/test_docker_config.py` (15 offline tests) checks the non-root `USER`, the baked-in `data/` and `docs/`, the `python:3.14-slim` base, no API key in the Dockerfile, `.dockerignore` excluding `.env*` and `.venv` but not `data/` or `docs/`, the localhost-only port, `env_file` use with no `environment:` secrets, dropped capabilities, and the logs-only volume.
+- `docker compose config` validates the compose file.
+- The app itself was smoke-tested locally with the same `uvicorn app.main:app` command as the image: `/health` returns 200, `POST /ask` and `POST /mcp` without a key return 401, and `/mcp/mcp` returns 404.
+- **Not yet verified:** `docker build` and `docker compose up`. The Docker daemon was not running in the development environment. Run the build flow above on a machine with Docker running, then confirm `/health` and one authenticated `POST /ask`.
 
 ## Testing
 
@@ -419,7 +451,7 @@ Claude Desktop starts a local stdio bridge, `mcp-remote`, which forwards to `/mc
 python -m pytest -q
 ```
 
-Phases 1–6: **178** tests (88 from Phases 1–3, 30 from Phase 4, 40 from Phase 5 including the review fix and shared search, 20 from Phase 6), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–7: **193** tests (178 from Phases 1–6, 15 from Phase 7 Docker checks), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Notes for Later Phases
 
