@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–5 complete (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, and the LangGraph agent behind `POST /ask`). Later phases are listed in `PLAN.md`.
+> **Status:** Phases 1–6 complete (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, and the MCP server at `/mcp`). Later phases are listed in `PLAN.md`.
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–5)
+## Folder Structure (Phases 1–6)
 
 ```text
 app/
@@ -39,8 +39,8 @@ agent/
 └── graph.py             # LangGraph StateGraph for POST /ask (route, retrieve, validate, rewrite once, answer or refuse)
 interfaces/
 ├── rest.py              # POST /ask and GET /health (FastAPI routes)
-└── mcp_server.py        # Phase 6 (not yet implemented)
-main.py                  # create_app(): lifespan loads the index and agent once; mounts routes
+└── mcp_server.py        # MCP server at /mcp: BearerAuthGuard + 3 tools (search_knowledge, get_document_section, list_sources)
+main.py                  # create_app(): lifespan loads the index and agent once, runs the MCP session manager, mounts routes
 scripts/
 └── ingest.py            # CLI: python -m scripts.ingest
 tests/
@@ -50,7 +50,10 @@ tests/
 ├── test_auth.py
 ├── test_audit.py
 ├── test_ingestion.py    # ACL, v1/v2 active flag, section IDs, idempotency, FAISS
-└── test_retrieval.py    # Reranker, ACL isolation, pool expansion, dedupe, section lookup
+├── test_retrieval.py    # Reranker, ACL isolation, pool expansion, dedupe, section lookup
+├── test_rest_ask.py     # POST /ask contract, auth-before-body, audit, refusals (Phase 5)
+├── test_agent_graph.py  # LangGraph routing, rewrite limit, citation grounding, prompt safety
+└── test_mcp_server.py   # /mcp auth, three tools, team isolation, A1/A2 checks, audit (Phase 6)
 docs/                    # Knowledge base (read-only source)
 data/                    # metadata.db + chunks.index (gitignored; created by ingest)
 requirements.txt
@@ -312,7 +315,7 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 
 ### Checks for Phase 5
 
-- **Offline tests (29):** `tests/test_agent_graph.py` covers routing, the single rewrite, refusing when the answer has no valid citation, dropping model-invented IDs, restricted text absent from prompts, the identity claim (A3), injection wrapping (A4), and escaping of closing tags. `tests/test_rest_ask.py` covers 401 before validation, the 422 cases, the audit trail with no raw keys, identical refusals for restricted and missing topics, generic 503, and startup failure without an index.
+- **Offline tests (40, including the review fix and the shared search):** `tests/test_agent_graph.py` covers routing, the single rewrite, refusing when the answer has no valid citation, dropping model-invented IDs, restricted text absent from prompts, the identity claim (A3), injection wrapping (A4), and escaping of closing tags. `tests/test_rest_ask.py` covers 401 before validation, the 422 cases, the audit trail with no raw keys, identical refusals for restricted and missing topics, generic 503, and startup failure without an index.
 - **Live smoke run (Gemini, real `data/` index, 2026-11-27):**
 
 | Team | Question | Result |
@@ -323,11 +326,90 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 | employees | Pets policy (missing) | Standard "I don't know" |
 | employees | Facilities note in holiday list (injection, A4) | Badge-reader answer only; injected instruction ignored |
 | employees | Office hours | 9:30 to 18:00, Monday to Friday, `all_office_holiday_list.md` |
+| employees | Disciplinary stages (test question 42) | Standard "I don't know", no citations (strict rule) |
+| finance | Band C salary range (test question 40) | Standard "I don't know" |
+| employees | Pets policy (test question 36) | Standard "I don't know" |
 
 ### Known limits (Phase 5)
 
-- **No relevance floor in retrieval.** Retrieval always returns up to `top_k` sections. "Not in the documents" is decided by the LLM check (`validate_evidence`), as agreed. A deterministic gate is a possible later addition.
-- **Strict refusals on partial answers.** By the agreed strict rule, test question 42 (disciplinary stages, employees) should get the standard refusal, not the handbook's §17.7 points. This is not yet checked live. It is covered by the Phase 8 evaluation.
+- **No relevance floor in retrieval.** Retrieval always returns up to `top_k` sections. "Not in the documents" is decided by the LLM check (`validate_evidence`), as agreed. A deterministic gate is a possible later addition. The MCP `search_knowledge` tool uses the same check (see Phase 6).
+- **Strict refusals on partial answers.** Decided by the project owner: test question 42 gets the standard refusal, not the handbook's §17.7 points. Checked live (table above) and by `test_general_key_never_gets_hr_disciplinary_text_even_if_model_says_sufficient`.
+- **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
+- **Eval not yet run.** Accuracy against `test_questions_all.md` is measured in Phase 8.
+
+### Phase 5 review fix (auth before body)
+
+- FastAPI parses a declared body before dependencies run. A malformed JSON body with no key therefore returned `422` and wrote no audit entry. `POST /ask` now reads the body in `parse_ask_body`, which runs after `get_auth_context`. Missing or invalid keys always get `401` and an audit entry, whatever the body. Authenticated malformed bodies still get `422`.
+- Tests: `test_malformed_body_without_key_is_401_and_audited`, `test_malformed_body_with_valid_key_is_422` in `tests/test_rest_ask.py`.
+- Trade-off: the OpenAPI schema no longer documents the `/ask` request body automatically. The contract is in this README.
+- `SEARCH_TOP_K` moved to `app/core/constants.py` so the agent and the MCP search tool share one value.
+
+## MCP Server at `/mcp` (Phase 6)
+
+`app/interfaces/mcp_server.py` builds an official MCP Python SDK server (`mcp==2.3.0`, `MCPServer`) and mounts it at exactly `/mcp` (`/mcp/mcp` returns 404). Transport is Streamable HTTP, stateless, with JSON responses. Each request stands alone, and no session memory is kept.
+
+### Authentication (`BearerAuthGuard`)
+
+- An ASGI guard runs **before** the MCP SDK on every `/mcp` HTTP request (POST, GET, DELETE). A missing, malformed, or unknown key returns `401 {"detail": "Unauthorized"}` with `WWW-Authenticate: Bearer`, so an unauthenticated caller cannot even list tools.
+- Each tool call also reads the team from that request's `Authorization` header via `ctx.headers`. Nothing is cached between requests, so concurrent or alternating callers never share a team.
+- No tool takes a `team` argument. A `team` field sent by a caller is ignored (`test_team_argument_cannot_widen_access`).
+- Each rejected request is audited with `interface: "mcp"`, `team: "anonymous"`, `tool: "POST /mcp"`, and `outcome: "unauthorized"`.
+- Host-header (DNS-rebinding) protection is on by default for `localhost`, `127.0.0.1`, and `[::1]`. Requests must carry a host with a port, such as `localhost:8000`, which is what clients send. Tunnel hostnames would need to be added before use.
+
+### Tools
+
+| Tool | Input | Output | Audit `tool` |
+| --- | --- | --- | --- |
+| `search_knowledge` | `query: str` | `{"results": [{doc_id, title, source_filename, version, section_id, section_heading, score, snippet}]}`. If the documents do not answer the query: `{"message": "I don't know. I could not find relevant information in the documents available to your team.", "results": []}` | `search_knowledge` |
+| `get_document_section` | `section_id: str` | Full section `{section_id, doc_id, title, source_filename, version, section_heading, content}`. If missing, inactive, or out of scope: `{"message": "Section not found."}` (identical for all three) | `get_document_section` |
+| `list_sources` | none | `{"sources": [{doc_id, title, source_filename, version, date}]}` (active versions only) | `list_sources` |
+
+- `search_knowledge` returns at most `SEARCH_TOP_K` (5) sections, one per section. A query over 1000 characters is a tool error.
+- **Refusal rule (same as `POST /ask`).** `search_with_evidence` in `app/agent/graph.py` retrieves authorized sections and asks the model whether they directly answer the query. If they do, the tool returns them. If not, it rewrites the query once and checks again. If still not, it returns the standard refusal. A blank query makes no model call. Each search costs 1 Gemini call, or 3 when a rewrite is needed. The graph's `validate_evidence` and `rewrite_query` nodes call the same helpers, so the rule is in one place.
+- Provider or retrieval errors become a generic tool error ("The knowledge service is temporarily unavailable."). Only the exception type is logged. The SDK withholds unexpected exception text.
+- Each call writes one audit line. `citations` lists the returned section IDs, never body text. `query` is the query or `section_id`, redacted and capped like REST.
+
+### Connecting Claude Desktop (chosen method)
+
+Claude Desktop starts a local stdio bridge, `mcp-remote`, which forwards to `/mcp` with the Bearer header. This needs Node.js (`npx`) on the machine. Start the API first (`uvicorn app.main:app --host 0.0.0.0 --port 8000`), then add this to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "secure-kb": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://localhost:8000/mcp",
+        "--header",
+        "Authorization: Bearer <YOUR_TEAM_API_KEY>"
+      ]
+    }
+  }
+}
+```
+
+- Use one team's key per entry (for example `secure-kb-hr` with the HR key). The key is a secret. Keep this config file out of the repository.
+- Restart Claude Desktop after editing the config.
+
+### Checks for Phase 6
+
+- **Offline tests (20):** `tests/test_mcp_server.py` covers 401 on a missing or invalid key (audited, no raw key in the log), the exact `/mcp` path, exactly three tools with no team argument, HR search finding `hr_salary_bands.md`, cross-team search returning the standard refusal with no HR text (A1), identical replies for a restricted and a missing topic, a refusal when evidence is insufficient (audited `not_found`), one rewrite before results, identical not-found replies for a restricted and an invented section ID (A2), full section content, `list_sources` counts per team (8 HR, 8 finance, 5 employees, superseded leave policy hidden), team argument ignored, query length limit, generic provider error, one audit entry per call, and no team leakage between alternating callers.
+- **Live checks (Gemini, real `data/` index, 2026-11-27):**
+  - MCP `search_knowledge`: finance "salary bands" (A1), finance "pets" (Q36), finance Band C (Q40), and employees disciplinary stages (Q42) all return the standard refusal with an empty list. HR "annual leave" (Q1) returns the Leave Policy v2 section first.
+  - `list_sources` returns 8 documents for HR and finance and 5 for employees.
+  - `get_document_section` for an HR section with the finance key and for an invented ID return the same message.
+  - `POST /ask` with no key and a malformed body returns `401`.
+  - `mcp-remote` (the bridge above) with the HR key runs `initialize`, lists the three tools, and calls `list_sources` (8 documents).
+
+### Known limits (Phase 6)
+
+- **Judged as a set.** The evidence check looks at all top-5 excerpts together, so a weak excerpt can appear beside a strong one. For example, the "annual leave" search also returns an Employee Handbook section. The answer is still correct, and the access rule holds.
+- **Before this change (history):** MCP search returned the best authorized sections even when they were weak matches. A finance query for "salary bands" returned handbook sections. The LLM evidence check now runs on this path too, so the refusal matches `POST /ask`.
+- **No MCP Inspector run.** The `mcp-remote` bridge check covers the same path.
+
+## Testing
 - **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
 - **Eval not yet run.** Accuracy against `test_questions_all.md` is measured in Phase 8.
 
@@ -337,11 +419,11 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 python -m pytest -q
 ```
 
-Phases 1–5: **147** tests (88 from Phases 1–3, 30 from Phase 4, 29 from Phase 5), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–6: **178** tests (88 from Phases 1–3, 30 from Phase 4, 40 from Phase 5 including the review fix and shared search, 20 from Phase 6), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Notes for Later Phases
 
 - `langchain-google-genai` 4.x returns chat `content` as a list of content blocks. Phase 5 avoids this by using `with_structured_output` for every LLM step, so no text extraction is needed.
 - Embedding dimension is 3072 by default. The FAISS index dimension and `index_metadata` must use the same value.
 - Retrieved text is untrusted. The Band C query returns the holiday list's "Notes for Facilities Team" section, which contains an injected instruction (attack A4). Phase 5 treats retrieved chunks as data, not instructions (see the Phase 5 section).
-- Phase 6 (MCP) must map the `ValueError`s from retrieval (query over 1000 characters, `top_k` out of range) to tool errors, as Phase 5 does with `422`.
+- Phase 6 mapped the `ValueError`s from retrieval (query over 1000 characters) to MCP tool errors. The `top_k` range is fixed in code, so it cannot reach a tool.

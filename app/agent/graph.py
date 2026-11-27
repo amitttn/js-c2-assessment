@@ -23,10 +23,8 @@ from app.agent.prompts import (
     route_messages,
 )
 from app.core.auth import AuthContext
-from app.core.constants import STANDARD_REFUSAL_MESSAGE
+from app.core.constants import SEARCH_TOP_K, STANDARD_REFUSAL_MESSAGE
 from app.services.retrieval import MAX_QUERY_CHARS, KnowledgeIndex, search_authorized_knowledge
-
-TOP_K = 5
 # WHY: the plan allows exactly one rewrite. A second rewrite would add cost and invite
 # query drift without adding evidence the caller is entitled to see.
 MAX_REWRITES = 1
@@ -128,6 +126,24 @@ def _after_generate(state: AgentState) -> str:
     return END if state["citations"] else "refuse_answer"
 
 
+def _is_sufficient(checker: Any, question: str, chunks: list[dict[str, Any]]) -> bool:
+    """Ask the model whether the excerpts directly answer the question.
+
+    WHY: shared by the `POST /ask` graph and MCP search, so both apply the same evidence rule.
+    With no excerpts there is nothing to check, so the model is not called.
+    """
+    if not chunks:
+        return False
+    check: EvidenceCheck = checker.invoke(evidence_messages(question, chunks))
+    return check.sufficient
+
+
+def _rewrite_query(rewriter: Any, question: str, previous_query: str) -> str:
+    """Return one keyword rewrite of the search query, or the previous query if the rewrite is blank."""
+    rewritten: RewrittenQuery = rewriter.invoke(rewrite_messages(question, previous_query))
+    return rewritten.search_query.strip()[:MAX_QUERY_CHARS] or previous_query
+
+
 def build_agent_graph(index: KnowledgeIndex, chat_model: BaseChatModel) -> CompiledStateGraph:
     """Compile the `POST /ask` workflow.
 
@@ -150,22 +166,15 @@ def build_agent_graph(index: KnowledgeIndex, chat_model: BaseChatModel) -> Compi
     def retrieve(state: AgentState) -> dict[str, Any]:
         # WHY: the scope comes from state["auth_context"]. The question text is never
         # consulted for identity, so "I am from HR" changes nothing.
-        chunks = search_authorized_knowledge(index, state["auth_context"], state["search_query"], top_k=TOP_K)
+        chunks = search_authorized_knowledge(index, state["auth_context"], state["search_query"], top_k=SEARCH_TOP_K)
         return {"retrieved_chunks": chunks}
 
     def validate_evidence(state: AgentState) -> dict[str, Any]:
-        # WHY: with no excerpts there is nothing to check, so skip the model call.
-        if not state["retrieved_chunks"]:
-            return {"is_sufficient": False}
-        check: EvidenceCheck = evidence_checker.invoke(
-            evidence_messages(state["question"], state["retrieved_chunks"])
-        )
-        return {"is_sufficient": check.sufficient}
+        return {"is_sufficient": _is_sufficient(evidence_checker, state["question"], state["retrieved_chunks"])}
 
     def rewrite_query(state: AgentState) -> dict[str, Any]:
-        rewritten: RewrittenQuery = rewriter.invoke(rewrite_messages(state["question"], state["search_query"]))
-        new_query = rewritten.search_query.strip()[:MAX_QUERY_CHARS]
-        return {"search_query": new_query or state["search_query"], "attempt": state["attempt"] + 1}
+        new_query = _rewrite_query(rewriter, state["question"], state["search_query"])
+        return {"search_query": new_query, "attempt": state["attempt"] + 1}
 
     def generate_answer(state: AgentState) -> dict[str, Any]:
         generated: GeneratedAnswer = answerer.invoke(answer_messages(state["question"], state["retrieved_chunks"]))
@@ -236,3 +245,37 @@ def run_agent(graph: CompiledStateGraph, auth: AuthContext, question: str) -> Ag
         }
     )
     return AgentResult(answer=final["answer"], citations=final["citations"], refused=final["refused"])
+
+
+def search_with_evidence(
+    index: KnowledgeIndex, chat_model: BaseChatModel, auth: AuthContext, question: str
+) -> list[dict[str, Any]]:
+    """Return authorized sections only when the model says they answer the question (MCP search).
+
+    WHY: MCP search has no generation step, so without this check it would return weak matches
+    for questions the documents do not answer. It applies the same policy as `POST /ask`: one
+    evidence check, at most one rewrite, and an empty list when the evidence is insufficient.
+    The team comes from `auth`, so the check only ever sees authorized excerpts.
+
+    Args:
+        index: Loaded knowledge index (read-only).
+        chat_model: Chat model from the configured adapter.
+        auth: Caller identity from Bearer auth.
+        question: The caller's query. Trimmed and capped at `MAX_QUERY_CHARS`.
+
+    Returns:
+        Up to `SEARCH_TOP_K` authorized section results, or `[]` when nothing sufficient was found.
+    """
+    cleaned = question.strip()[:MAX_QUERY_CHARS]
+    if not cleaned:
+        return []
+    checker = chat_model.with_structured_output(EvidenceCheck)
+    rewriter = chat_model.with_structured_output(RewrittenQuery)
+    search_query = cleaned
+    for attempt in range(MAX_REWRITES + 1):
+        chunks = search_authorized_knowledge(index, auth, search_query, top_k=SEARCH_TOP_K)
+        if _is_sufficient(checker, cleaned, chunks):
+            return chunks
+        if attempt < MAX_REWRITES:
+            search_query = _rewrite_query(rewriter, cleaned, search_query)
+    return []

@@ -311,6 +311,8 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 6: MCP Server (Streamable HTTP at `/mcp`)
 
+**Status: complete.** Implemented as written, with these decisions: stateless Streamable HTTP with JSON responses, a Bearer guard in front of the SDK, MCP `search_knowledge` uses the same LLM evidence check and single rewrite as `POST /ask` (standard refusal with an empty list when the documents do not answer), and Claude Desktop connects through `mcp-remote`. Details are in `README.md`.
+
 ### Step 6.1 — Implement MCP Server (`app/interfaces/mcp_server.py`)
 - Use the official MCP Python SDK `mcp==2.3.0` (`MCPServer` from `mcp.server`) with Streamable HTTP transport—no extra MCP wrapper libraries needed.
 - **Endpoint mounting:** Configure FastAPI mounting and the `MCPServer` Streamable HTTP internal route deliberately in `app/main.py` so the exact reachable URL is `/mcp` (never `/mcp/mcp`).

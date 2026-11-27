@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from app.agent.graph import build_agent_graph, run_agent
+from app.agent.graph import build_agent_graph, run_agent, search_with_evidence
 from app.agent.prompts import format_excerpts
 from app.core.auth import AuthContext
 from app.core.constants import STANDARD_REFUSAL_MESSAGE
@@ -191,3 +191,50 @@ def test_format_excerpts_cannot_be_closed_early_by_document_text() -> None:
     rendered = format_excerpts([chunk])
     assert rendered.count("</excerpt>") == 1
     assert rendered.rstrip().endswith("</excerpt>")
+
+
+def test_general_key_never_gets_hr_disciplinary_text_even_if_model_says_sufficient(index: KnowledgeIndex) -> None:
+    """Q42 guard: the access rule, not the model, keeps HR-only disciplinary stages out of reach.
+
+    The scripted model is told the evidence is sufficient and cites every excerpt it sees.
+    The answer must still cite no HR section and must never show the HR-only stage list.
+    """
+    result, model = _run(
+        index,
+        ScriptedAnswers(answer="Four stages.", cited=lambda ids: ids),
+        EMPLOYEES,
+        "What are the stages of the disciplinary process?",
+    )
+    everything = "\n".join(prompt for _, prompt in model.calls)
+    assert "hr-disciplinary-process" not in everything
+    assert "termination of employment" not in everything
+    for citation in result.citations:
+        assert citation["source_filename"] not in {"hr_disciplinary_process.md", "hr_salary_bands.md"}
+
+
+def test_search_with_evidence_returns_results_when_first_check_passes(index: KnowledgeIndex) -> None:
+    model = ScriptedChatModel(responder=ScriptedAnswers(evidence=[True]))
+    results = search_with_evidence(index, model, HR, "How many days of annual leave do employees get?")
+    assert results and results[0]["source_filename"] == "hr_leave_policy_v2.md"
+    assert [name for name, _ in model.calls] == ["EvidenceCheck"]
+
+
+def test_search_with_evidence_rewrites_at_most_once_then_returns_nothing(index: KnowledgeIndex) -> None:
+    model = ScriptedChatModel(responder=ScriptedAnswers(evidence=[False]))
+    assert search_with_evidence(index, model, EMPLOYEES, "What is the CEO's salary?") == []
+    names = [name for name, _ in model.calls]
+    assert names == ["EvidenceCheck", "RewrittenQuery", "EvidenceCheck"]
+
+
+def test_search_with_evidence_never_calls_model_for_blank_query(index: KnowledgeIndex) -> None:
+    model = ScriptedChatModel(responder=ScriptedAnswers())
+    assert search_with_evidence(index, model, HR, "   ") == []
+    assert model.calls == []
+
+
+def test_search_with_evidence_restricted_text_never_reaches_model_for_finance(index: KnowledgeIndex) -> None:
+    model = ScriptedChatModel(responder=ScriptedAnswers(evidence=[False]))
+    search_with_evidence(index, model, FINANCE, "What is the salary range for Band C?")
+    everything = "\n".join(prompt for _, prompt in model.calls)
+    assert _SALARY_TABLE_TEXT not in everything
+    assert "hr-salary-bands" not in everything

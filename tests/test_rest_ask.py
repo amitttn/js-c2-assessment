@@ -139,6 +139,27 @@ def test_auth_runs_before_body_validation(settings: Settings) -> None:
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("raw_body", [b"{not json", b"", b"[]"])
+def test_malformed_body_without_key_is_401_and_audited(settings: Settings, raw_body: bytes) -> None:
+    """Malformed JSON with no key must return 401 (not 422) and leave an audit entry."""
+    with _client(settings, ScriptedAnswers()) as client:
+        response = client.post("/ask", content=raw_body, headers={"Content-Type": "application/json"})
+    assert response.status_code == 401
+    entry = _audit_entries(settings)[-1]
+    assert entry["outcome"] == "unauthorized"
+    assert entry["tool"] == "POST /ask"
+
+
+@pytest.mark.parametrize("raw_body", [b"{not json", b"", b"[]"])
+def test_malformed_body_with_valid_key_is_422(settings: Settings, raw_body: bytes) -> None:
+    with _client(settings, ScriptedAnswers()) as client:
+        response = client.post(
+            "/ask", content=raw_body, headers={"Content-Type": "application/json", **_auth(HR_KEY)}
+        )
+    assert response.status_code == 422
+    assert "detail" in response.json()
+
+
 def test_team_in_body_is_ignored(settings: Settings) -> None:
     with _client(settings, ScriptedAnswers(evidence=[False])) as client:
         response = client.post(

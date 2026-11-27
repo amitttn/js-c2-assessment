@@ -9,7 +9,8 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field, field_validator
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.agent.graph import run_agent
 from app.core.audit import AuditLogger, get_audit_logger
@@ -67,11 +68,34 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+async def parse_ask_body(request: Request) -> AskRequest:
+    """Read and validate the JSON body. Runs after authentication, so 401 comes first.
+
+    WHY: FastAPI parses a declared body before any dependency runs. A malformed body
+    therefore returned 422 before the Bearer check, and an unauthenticated caller got no
+    401 and no audit entry. Reading the raw body here keeps auth first.
+
+    Args:
+        request: Incoming request. Starlette caches the body, so reading it here is safe.
+
+    Returns:
+        The validated `AskRequest`.
+
+    Raises:
+        RequestValidationError: If the body is not valid JSON or fails validation (422).
+    """
+    raw = await request.body()
+    try:
+        return AskRequest.model_validate_json(raw)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors(include_url=False)) from None
+
+
 @router.post("/ask", response_model=AskResponse, status_code=status.HTTP_200_OK)
 def ask(
-    body: AskRequest,
     request: Request,
     auth: AuthContext = Depends(get_auth_context),
+    body: AskRequest = Depends(parse_ask_body),
     audit: AuditLogger = Depends(get_audit_logger),
 ) -> AskResponse:
     """Answer a question from the documents the caller's team may read.
@@ -80,9 +104,9 @@ def ask(
     do not stall the event loop.
 
     Args:
-        body: Validated question.
         request: Incoming request, used to reach the compiled graph on `app.state`.
-        auth: Caller identity resolved from `Authorization: Bearer <API_KEY>`.
+        auth: Caller identity resolved from `Authorization: Bearer <API_KEY>`. Runs first.
+        body: Validated question, parsed only after `auth` succeeds.
         audit: Audit logger for this call.
 
     Returns:

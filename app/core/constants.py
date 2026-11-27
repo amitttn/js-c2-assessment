@@ -27,6 +27,9 @@ OUTCOME_NOT_FOUND: Final[str] = "not_found"
 OUTCOME_UNAUTHORIZED: Final[str] = "unauthorized"
 OUTCOME_ERROR: Final[str] = "error"
 
+# Sections returned per search. Shared by the LangGraph agent and the MCP search tool.
+SEARCH_TOP_K: Final[int] = 5
+
 # WHY: one identical reply for "missing" and "restricted" so existence is never revealed.
 STANDARD_REFUSAL_MESSAGE: Final[str] = (
     "I don't know. I could not find relevant information in the documents available to your team."
