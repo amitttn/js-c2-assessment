@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phase 1 complete (environment, configuration, LLM adapter). Later phases are listed in `PLAN.md`.
+> **Status:** Phases 1 and 2 complete (environment, configuration, LLM adapter, Bearer auth, audit logging). Later phases are listed in `PLAN.md`.
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phase 1)
+## Folder Structure (Phases 1-2)
 
 ```text
 app/
@@ -18,7 +18,9 @@ app/
 ├── core/
 │   ├── __init__.py
 │   ├── config.py        # Settings (.env), team API-key mapping, get_allowed_doc_scopes
-│   └── constants.py     # Team IDs, access scopes, standardized refusal/not-found text
+│   ├── constants.py     # Team IDs, access scopes, refusal/not-found text, audit enums
+│   ├── auth.py          # Bearer auth: AuthContext, resolve_auth_context, get_auth_context
+│   └── audit.py         # AuditLogger (JSON Lines), sanitize_query, get_audit_logger
 └── llm/
     ├── __init__.py
     ├── base.py          # ModelProviderAdapter ABC (chat + embeddings)
@@ -27,7 +29,9 @@ app/
 tests/
 ├── conftest.py          # Isolates tests from shell/.env app variables
 ├── test_config.py       # Team scopes, key-to-team resolution
-└── test_llm_adapter.py  # Adapter contract, factory selection, Gemini wiring
+├── test_llm_adapter.py  # Adapter contract, factory selection, Gemini wiring
+├── test_auth.py         # Bearer parsing, 401 behaviour, audited failures, no raw keys in logs
+└── test_audit.py        # JSON Lines schema, query sanitization, concurrent writes
 docs/                    # Knowledge base (read-only source)
 requirements.txt         # Pinned versions from the verified .venv
 pytest.ini
@@ -63,12 +67,22 @@ python -m pytest -q
 | `HR_API_KEY`, `FINANCE_API_KEY`, `EMPLOYEES_API_KEY` | One API key per team (secrets). An empty value disables that team. |
 | `DATA_DIR`, `DOCS_DIR`, `LOG_DIR` | Index/DB, knowledge base, and audit log locations. |
 
-## Security Invariants (Phase 1)
+## Security Invariants (Phases 1-2)
 
 - API keys are read from the environment. They are never hardcoded and never logged. `SecretStr` keeps them out of `repr`.
 - Key comparison uses `hmac.compare_digest`. Empty or whitespace-only keys never match, and disabled teams are absent from the mapping.
 - `get_allowed_doc_scopes` fails closed on unknown teams (raises `ValueError`).
+- **Team identity comes only from `Authorization: Bearer <API_KEY>`.** Missing, malformed (any scheme other than `Bearer`, or extra tokens), or unknown keys return a generic `401 {"detail": "Unauthorized"}` with `WWW-Authenticate: Bearer`.
+- `AuthContext` is a frozen dataclass (`team`, `key_label`). `key_label` is `hr_key`, `finance_key`, or `employees_key`, never the raw key. It is passed per request and never stored globally.
+- Every failed authentication is audited with `team="anonymous"`, `outcome="unauthorized"`, and an empty query. The request body is not read before authentication.
+- The audit logger (`app/core/audit.py`) writes one JSON object per line to `logs/audit.jsonl` and to stdout. Each entry has `timestamp` (UTC ISO-8601), `interface` (`rest` | `mcp`), `team`, `tool`, `query`, `outcome`, and `citations` (section IDs only). It takes no key argument. Queries are sanitized (control characters become spaces, whitespace collapses, max 200 characters). Writes are serialized with a lock.
 - Tests never read the real `.env` and never make network calls.
+
+## Audit Log Format
+
+```json
+{"timestamp": "2026-11-27T10:32:01.123456+00:00", "interface": "rest", "team": "anonymous", "tool": "POST /ask", "query": "", "outcome": "unauthorized", "citations": []}
+```
 
 ## Team Access Model
 
@@ -98,7 +112,7 @@ No changes are needed in LangGraph, retrieval, or ingestion.
 python -m pytest -q
 ```
 
-Phase 1 suite: 18 tests, all offline. A live smoke check against Gemini was run once and confirmed that `GEMINI_LLM_MODEL` responds and that `GEMINI_EMBEDDING_MODEL` returns 3072-dimensional vectors.
+Phases 1-2 suite: 54 tests, all offline. A live smoke check against Gemini was run once and confirmed that `GEMINI_LLM_MODEL` responds and that `GEMINI_EMBEDDING_MODEL` returns 3072-dimensional vectors.
 
 ## Notes for Later Phases
 

@@ -90,3 +90,17 @@ def test_gemini_adapter_requires_chat_model() -> None:
     """Missing GEMINI_LLM_MODEL fails fast; no model ID is hardcoded in code."""
     with pytest.raises(ValueError, match="GEMINI_LLM_MODEL"):
         GeminiAdapter(_settings(gemini_api_key="dummy-test-value"))
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_gemini_adapter_treats_blank_api_key_as_unset(blank: str) -> None:
+    """A blank or whitespace-only GEMINI_API_KEY fails at construction, not at the first call."""
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        GeminiAdapter(_settings(gemini_api_key=blank, gemini_llm_model="test-chat-model"))
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_gemini_adapter_treats_blank_chat_model_as_unset(blank: str) -> None:
+    """A blank or whitespace-only GEMINI_LLM_MODEL fails at construction."""
+    with pytest.raises(ValueError, match="GEMINI_LLM_MODEL"):
+        GeminiAdapter(_settings(gemini_api_key="dummy-test-value", gemini_llm_model=blank))

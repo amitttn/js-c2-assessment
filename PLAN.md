@@ -138,7 +138,7 @@
   ```env
   LLM_PROVIDER=gemini
   GEMINI_API_KEY=your_gemini_api_key_here
-  GEMINI_CHAT_MODEL=gemini-3.8-flash
+  GEMINI_LLM_MODEL=gemini-3.8-flash
   GEMINI_EMBEDDING_MODEL=gemini-embedding-001
   DATA_DIR=./data
   DOCS_DIR=./docs
@@ -322,7 +322,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 ## Phase 7: Docker Compose & Persistence
 
 ### Step 7.1 — `Dockerfile` & `docker-compose.yml`
-- `Dockerfile`: Python 3.11-slim, install `requirements.txt`, copy `app/`, `scripts/`, `docs/` (excluding `.venv`, `.env`, `tests` or keeping runtime clean).
+- `Dockerfile`: Python 3.14-slim (matches the local `.venv`), install `requirements.txt`, copy `app/`, `scripts/`, `docs/` (excluding `.venv`, `.env`, `tests` or keeping runtime clean).
 - `docker-compose.yml`:
   - Single service `api` exposing `8000:8000`, loading `.env` via `env_file`.
   - Mount volumes for `./data:/app/data` (FAISS + SQLite) and `./logs:/app/logs` (audit logs).

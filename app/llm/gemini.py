@@ -25,13 +25,16 @@ class GeminiAdapter(ModelProviderAdapter):
     provider_name: str = "gemini"
 
     def __init__(self, settings: Settings) -> None:
-        if settings.gemini_api_key is None or not settings.gemini_api_key.get_secret_value():
+        # WHY: whitespace-only values are treated as unset, so they fail here, not at the first API call.
+        api_key = settings.gemini_api_key.get_secret_value().strip() if settings.gemini_api_key else ""
+        if not api_key:
             raise ValueError("GEMINI_API_KEY is not set")
-        if not settings.gemini_llm_model:
+        llm_model = (settings.gemini_llm_model or "").strip()
+        if not llm_model:
             raise ValueError("GEMINI_LLM_MODEL is not set")
-        self.chat_model_name = settings.gemini_llm_model
+        self.chat_model_name = llm_model
         self.embedding_model_name = settings.gemini_embedding_model
-        self._api_key = settings.gemini_api_key.get_secret_value()
+        self._api_key = api_key
 
     def get_chat_model(self) -> BaseChatModel:
         """Return a deterministic (temperature 0) Gemini chat model.
