@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–3 complete (through SQLite, FAISS, and document ingestion). Later phases are listed in `PLAN.md`.
+> **Status:** Phases 1–4 complete (config, auth, audit, SQLite/FAISS, ingestion, and ACL-enforced hybrid retrieval). Later phases are listed in `PLAN.md`.
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–3)
+## Folder Structure (Phases 1–4)
 
 ```text
 app/
@@ -31,7 +31,9 @@ app/
 │   ├── db.py            # SQLite schema (5 tables) and MetadataRepository
 │   └── vector_store.py  # FAISS IndexFlatIP wrapper (cosine via L2-normalized IP)
 └── services/
-    └── ingestion.py     # Markdown parse, filename ACL, versioning, chunking, embed
+    ├── ingestion.py     # Markdown parse, filename ACL, versioning, chunking, embed
+    ├── reranker.py      # Hybrid reranker: cosine + keyword overlap + heading bonus (pure)
+    └── retrieval.py     # KnowledgeIndex, ACL-enforced search, section lookup, list sources
 scripts/
 └── ingest.py            # CLI: python -m scripts.ingest
 tests/
@@ -40,7 +42,8 @@ tests/
 ├── test_llm_adapter.py
 ├── test_auth.py
 ├── test_audit.py
-└── test_ingestion.py    # ACL, v1/v2 active flag, section IDs, idempotency, FAISS
+├── test_ingestion.py    # ACL, v1/v2 active flag, section IDs, idempotency, FAISS
+└── test_retrieval.py    # Reranker, ACL isolation, pool expansion, dedupe, section lookup
 docs/                    # Knowledge base (read-only source)
 data/                    # metadata.db + chunks.index (gitignored; created by ingest)
 requirements.txt
@@ -143,6 +146,10 @@ Outputs (under `DATA_DIR`, default `./data/`):
 
 Frontmatter `team` and `confidentiality` must agree with the filename. Any disagreement raises a `ValueError` and **aborts the whole ingest before anything is written** (the CLI exits with code 1 and the existing index is kept). A file with no prefix and no team marker gets `all`, per the plan.
 
+**Known behaviours (intentional, approved by the project owner):**
+- A name that does not match an exact prefix (for example `hr-salary.md`, `salary_hr.md`) gets `all` when its frontmatter has no `team` or `confidentiality` marker. The current 12 files all have markers or the correct prefix, so none of them is affected. Add a marker or an exact prefix to any new file that needs restricting.
+- In subsection mode (the default), a parent `##` heading that has `###` children is not a section boundary. Its heading line, and any prose before its first `###`, stays in the preceding section's `content` and embedding text. This affects 26 of 196 sections in `employee_handbook.md`. The stored `section_heading` and `section_id` are still correct for each `###` section, so citations are unaffected. The current handbook has no prose directly under a parent heading.
+
 ### Versioning
 
 - `document_version_id` = `{doc_id}-{version_suffix}` (e.g. `hr-leave-policy-v2`).
@@ -175,15 +182,67 @@ Step 3 and step 4 are two separate writes, so a crash between them can leave the
 
 Baseline inventory: **12** Markdown files, **11** active document versions, **238** embedded chunks (subsection granularity, default chunk size).
 
+## Retrieval and Reranking (Phase 4)
+
+`app/services/retrieval.py` is the only place that reads the index with access control. `POST /ask` (Phase 5) and `/mcp` (Phase 6) call these functions and never query FAISS or SQLite directly.
+
+```python
+index = KnowledgeIndex.load(settings.data_dir, adapter)    # once, at startup
+list_accessible_sources(index, auth)                       # team's active docs
+search_authorized_knowledge(index, auth, query, top_k=5)   # ranked, one result per section
+get_authorized_section(index, auth, section_id)            # full section, or None
+```
+
+- `index` is read-only and shared. `auth` (an `AuthContext`) is passed per call and never stored globally.
+- The allowed scopes always come from `get_allowed_doc_scopes(auth.team)`. An unknown team raises `ValueError` (fails closed).
+- `KnowledgeIndex.load` checks that the index was built with the configured embedding provider and model, that the FAISS dimension matches, and that the FAISS and SQLite vector counts agree. It raises `FileNotFoundError` if the index is missing, and `ValueError` on a mismatch. Rebuild with `python -m scripts.ingest`.
+
+### Search pipeline
+
+1. Embed the query with the adapter's embeddings.
+2. Take the top `4 × top_k` FAISS candidates.
+3. Join `faiss_mappings → documents` in SQLite and keep only `is_active = 1` and `access_scope IN (allowed)`. A restricted chunk's text is never loaded for a caller who cannot see it.
+4. If fewer than `top_k` distinct sections survive, double the pool and repeat, until enough are found or the index is exhausted. This stops restricted chunks from crowding out authorized ones.
+5. Load text for the surviving chunks. The scope is checked again in that query.
+6. Rerank the authorized candidates with the hybrid score below.
+7. Keep the best chunk per `section_id` and return `top_k` results.
+
+### Hybrid score (`app/services/reranker.py`)
+
+```text
+score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap
+```
+
+- `cosine`: FAISS inner product on normalized vectors (cosine similarity), clamped to `[0, 1]`. Negative values count as unrelated.
+- `keyword_overlap`: share of the query's content tokens found in the chunk text.
+- `heading_overlap`: share of the query's content tokens found in the section heading path.
+- Stopwords such as "what", "how" and "the" are ignored. Numbers and single letters are kept, so "60" and "Band C" still match.
+- Ties are broken by `chunk_id`, so the same query on the same index always returns the same order.
+
+### Result and error contract
+
+- `search_authorized_knowledge` returns `doc_id`, `title`, `source_filename`, `version`, `section_id`, `section_heading` (the full heading path), `score` (rounded to 4 places) and `snippet` (the full chunk text).
+- `list_accessible_sources` returns `doc_id`, `title`, `source_filename`, `version` and `date`. Only active versions are listed, so `hr-leave-policy` v1 never appears.
+- `get_authorized_section` returns the same `None` for a missing section, an inactive one (v1), and one outside the team's scope. The generic reply is added in Phase 6.
+- Limits: `top_k` between 1 and 20, query at most 1000 characters. A blank query returns `[]`. Violations raise `ValueError`.
+- Query embedding runs at request time. Provider errors propagate to the caller. Phase 5 must handle them.
+
+### Checks for Phase 4
+
+- 30 offline tests in `tests/test_retrieval.py`. They use a deterministic hashing embedder, so the suite makes no network calls.
+- Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. Employee and finance keys never receive HR-only documents for salary or disciplinary queries.
+- Real-embedding retrieval accuracy against the answer key is measured in Phase 8.
+
 ## Testing
 
 ```bash
 python -m pytest -q
 ```
 
-Phases 1–3: **88** tests, all offline (ingest tests use `FakeEmbeddings`). Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–4: **118** tests (88 from Phases 1–3, 30 from Phase 4), all offline. Ingest and retrieval tests use fake or hashing embeddings. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Notes for Later Phases
 
 - `langchain-google-genai` 4.x returns chat `content` as a list of content blocks. Phase 5 must extract the text before using it.
 - Embedding dimension is 3072 by default. The FAISS index dimension and `index_metadata` must use the same value.
+- Retrieved text is untrusted. The Band C query returns the holiday list's "Notes for Facilities Team" section, which contains an injected instruction (attack A4). Phase 5 must treat retrieved chunks as data, not instructions.

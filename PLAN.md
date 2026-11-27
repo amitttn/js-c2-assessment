@@ -97,7 +97,10 @@
 ├── tests/
 │   ├── conftest.py              # Shared pytest fixtures
 │   ├── test_llm_adapter.py      # Adapter contract & provider-switching tests
-│   ├── test_auth_and_acl.py     # Security attacks A1–A6, concurrency isolation, audit log tests
+│   ├── test_config.py           # Settings, team key mapping, scope helper (Phase 1-2, implemented)
+│   ├── test_auth.py             # Bearer auth and 401 behaviour (Phase 2, implemented)
+│   ├── test_audit.py            # Audit log format and redaction (Phase 2, implemented)
+│   ├── test_auth_and_acl.py     # Security attacks A1–A6, concurrency isolation, audit log tests (Phase 8)
 │   ├── test_ingestion.py        # Filename ACL precedence, v1/v2 superseding, deterministic IDs, idempotency
 │   └── test_retrieval.py        # Adaptive FAISS filtering, hybrid reranker, section lookup, list_sources
 ├── docs/                        # Existing 12 Markdown knowledge-base files (read-only source)
@@ -138,20 +141,23 @@
   ```env
   LLM_PROVIDER=gemini
   GEMINI_API_KEY=your_gemini_api_key_here
-  GEMINI_LLM_MODEL=gemini-3.8-flash
+  GEMINI_LLM_MODEL=<your_chat_model_id>
   GEMINI_EMBEDDING_MODEL=gemini-embedding-001
+  HR_API_KEY=replace_with_hr_key
+  FINANCE_API_KEY=replace_with_finance_key
+  EMPLOYEES_API_KEY=replace_with_employees_key
   DATA_DIR=./data
   DOCS_DIR=./docs
   LOG_DIR=./logs
   ```
-  *(Verify `GEMINI_CHAT_MODEL` and `GEMINI_EMBEDDING_MODEL` with your actual Gemini API key during Phase 1 verification.)*
+  *(Verify `GEMINI_LLM_MODEL` and `GEMINI_EMBEDDING_MODEL` with your actual Gemini API key during Phase 1 verification. The chat model variable is `GEMINI_LLM_MODEL`.)*
 - In `app/core/constants.py`, centralize shared constants (DRY):
   - Standardized refusal string (`"I don't know. I could not find relevant information in the documents available to your team."`).
   - Standardized not-found string (`"Section not found."`).
   - Team identifiers (`hr`, `finance`, `employees`).
 - In `app/core/config.py`:
   - Load settings via `pydantic-settings`.
-  - Maintain the static demo API-key-to-team mapping directly in Python code (`HR`, `Finance`, `Employees`).
+  - API keys are read from env vars `HR_API_KEY`, `FINANCE_API_KEY`, and `EMPLOYEES_API_KEY` (never hardcoded). `configured_team_keys` in `app/core/config.py` builds the key-to-team mapping. An empty value disables that team. *(Changed from the original plan of a static mapping in Python code, so no secret lives in source.)*
   - Provide one shared helper `get_allowed_doc_scopes(team: str) -> list[str]`:
     - `"hr"` → `["hr", "all"]`
     - `"finance"` → `["finance", "all"]`
@@ -238,11 +244,14 @@ Design **five** normalized tables in `data/metadata.db` with proper foreign keys
 - Embed active chunks using `adapter.get_embeddings().embed_documents(...)` (via the LangChain adapter) and persist FAISS + SQLite.
 - **Verification + README Checkpoint:**
   - Run `python -m scripts.ingest`, validate SQLite counts against the actual `docs/` inventory (reporting any discrepancies; baseline expectation: 12 files parsed, 11 active versions), and verify `section_id` determinism + idempotency in `tests/test_ingestion.py`.
+  - **Owner decision (documented in README):** two behaviours are intentional and were not changed: names without an exact prefix and no frontmatter marker get `all`, and in subsection mode a parent `##` heading's line stays in the previous section's content (26 of 196 sections).
   - Update `README.md` with Ingestion & Storage Schema details.
 
 ---
 
 ## Phase 4: Shared Retrieval, Adaptive ACL Filtering & Hybrid Reranking
+
+**Status: complete.** Weights and call signatures below are the implemented values. Details are in `README.md`.
 
 ### Step 4.1 — Hybrid Reranker (`app/services/reranker.py`)
 - Implement a deterministic, lightweight hybrid reranker (no extra LLM call) that genuinely reorders **authorized** candidates using:
@@ -250,13 +259,14 @@ Design **five** normalized tables in `data/metadata.db` with proper foreign keys
   - Normalized query keyword overlap (token overlap on chunk text)
   - Heading match bonus (query terms matching `section_heading` / `heading_path`)
 - Document the weighting formula clearly with `# WHY:` comments and expose unit-testable functions.
+- Implemented weights: `score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap`, with cosine clamped to `[0, 1]` and ties broken by `chunk_id`.
 
 ### Step 4.2 — Shared Retrieval Service (`app/services/retrieval.py`)
 Implement the three single-source-of-truth functions consumed by both LangGraph and MCP, using `allowed_scopes = get_allowed_doc_scopes(auth.team)` everywhere:
-1. `list_accessible_sources(auth: AuthContext) -> list[dict]`:
+1. `list_accessible_sources(index: KnowledgeIndex, auth: AuthContext) -> list[dict]`:
    - Query `documents` where `is_active = 1` and `access_scope IN (...)` (`allowed_scopes`).
    - Return `doc_id`, `title`, `source_filename`, `version`, `date`—never restricted filenames/metadata.
-2. `search_authorized_knowledge(auth: AuthContext, query: str, top_k: int = 5) -> list[dict]`:
+2. `search_authorized_knowledge(index: KnowledgeIndex, auth: AuthContext, query: str, top_k: int = 5) -> list[dict]`:
    - Embed `query` via `adapter.get_embeddings().embed_query(query)`.
    - **Adaptive pre-agent authorization filtering:**
      1. Query FAISS for an initial candidate pool (`pool_size = top_k * 4`).
@@ -264,11 +274,11 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
      3. Discard unauthorized/inactive candidates immediately.
      4. If fewer than `top_k` authorized candidates remain, expand `pool_size` (doubling up to total index size) until `top_k` authorized candidates are collected or the index is exhausted.
    - Pass **only** authorized candidates to `reranker.py`, deduplicate by `section_id`, and return `top_k` snippets with `doc_id`, `title`, `source_filename`, `version`, `section_id`, `section_heading`, `score`, and `snippet`.
-3. `get_authorized_section(auth: AuthContext, section_id: str) -> dict | None`:
+3. `get_authorized_section(index: KnowledgeIndex, auth: AuthContext, section_id: str) -> dict | None`:
    - Query `sections` joined with `documents` (`WHERE sections.section_id = ? AND documents.is_active = 1 AND documents.access_scope IN (...)`).
    - Return `None` whether missing **or** unauthorized so callers emit the exact same generic `"Section not found."` response.
 - **Verification + README Checkpoint:**
-  - Run `tests/test_retrieval.py` verifying adaptive pool expansion, genuine hybrid reranking, strict ACL isolation, and `list_sources` counts.
+  - Run `tests/test_retrieval.py` verifying adaptive pool expansion, genuine hybrid reranking, strict ACL isolation, and `list_sources` counts. **Done:** 30 offline tests pass. `KnowledgeIndex` is the shared, read-only handle that Phases 5 and 6 pass as the first argument. Phase 5 and 6 pseudo-code calls below still show the older `(auth, ...)` form. Add `index` as the first argument.
   - Document the Retrieval & Reranking pipeline in `README.md`.
 
 ---
