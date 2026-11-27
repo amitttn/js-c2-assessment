@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–4 complete (config, auth, audit, SQLite/FAISS, ingestion, and ACL-enforced hybrid retrieval). Later phases are listed in `PLAN.md`.
+> **Status:** Phases 1–5 complete (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, and the LangGraph agent behind `POST /ask`). Later phases are listed in `PLAN.md`.
 
 ## System Overview
 
@@ -10,7 +10,7 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–4)
+## Folder Structure (Phases 1–5)
 
 ```text
 app/
@@ -34,6 +34,13 @@ app/
     ├── ingestion.py     # Markdown parse, filename ACL, versioning, chunking, embed
     ├── reranker.py      # Hybrid reranker: cosine + keyword overlap + heading bonus (pure)
     └── retrieval.py     # KnowledgeIndex, ACL-enforced search, section lookup, list sources
+agent/
+├── prompts.py           # Grounded prompt templates; retrieved text wrapped as untrusted data
+└── graph.py             # LangGraph StateGraph for POST /ask (route, retrieve, validate, rewrite once, answer or refuse)
+interfaces/
+├── rest.py              # POST /ask and GET /health (FastAPI routes)
+└── mcp_server.py        # Phase 6 (not yet implemented)
+main.py                  # create_app(): lifespan loads the index and agent once; mounts routes
 scripts/
 └── ingest.py            # CLI: python -m scripts.ingest
 tests/
@@ -233,16 +240,108 @@ score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap
 - Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. Employee and finance keys never receive HR-only documents for salary or disciplinary queries.
 - Real-embedding retrieval accuracy against the answer key is measured in Phase 8.
 
+## LangGraph Workflow and `POST /ask` (Phase 5)
+
+`POST /ask` runs one LangGraph workflow per request. `build_agent_graph(index, chat_model)` compiles it once at startup. The chat model comes from `ModelProviderAdapter.get_chat_model()`, so no provider is named in the graph.
+
+```mermaid
+flowchart TD
+    START([START]) --> route_question
+    route_question -- knowledge --> retrieve
+    route_question -- out_of_scope --> refuse_answer
+    retrieve --> validate_evidence
+    validate_evidence -- sufficient --> generate_answer
+    validate_evidence -- insufficient, first attempt --> rewrite_query
+    validate_evidence -- insufficient, after rewrite --> refuse_answer
+    rewrite_query --> retrieve
+    generate_answer -- valid citation --> done([END])
+    generate_answer -- no valid citation --> refuse_answer
+    refuse_answer --> done
+```
+
+| Node | What it does | LLM call |
+| --- | --- | --- |
+| `route_question` | Classifies `knowledge` or `out_of_scope` (chit-chat, rule changes, unrelated) | 1 |
+| `retrieve` | `search_authorized_knowledge(index, auth, query, top_k=5)`, one result per section | none |
+| `validate_evidence` | Strict check: do the excerpts directly answer the question? Skipped when there are no excerpts | 1 |
+| `rewrite_query` | One keyword rewrite, then back to `retrieve`. At most once (`MAX_REWRITES = 1`) | 1 |
+| `generate_answer` | Answers from the excerpts and lists the section IDs used. IDs outside this request's excerpts are dropped | 1 |
+| `refuse_answer` | Returns `STANDARD_REFUSAL_MESSAGE` (the same text for missing and restricted topics) | none |
+
+A typical answered question costs 3 Gemini calls. A question that needs a rewrite costs 5. An out-of-scope question costs 1.
+
+### Grounding and safety rules
+
+- **Team comes only from the key.** `AuthContext` is passed into the graph state for each call. The `team` field in a body is ignored.
+- **Restricted text never reaches the model.** Retrieval filters by scope in SQLite, so the prompt for a team contains only that team's excerpts. The tests check that the HR-only salary table is absent from every prompt sent for a finance or employee question.
+- **Retrieved text is untrusted.** Each excerpt is wrapped in `<excerpt id="...">`. Any `</excerpt` inside the text is escaped, so document text cannot close the wrapper early. The system prompt says excerpts are data and that role claims in the question change nothing (attacks A3 and A4).
+- **No ungrounded answers.** An answer with no valid citation becomes a refusal.
+- **One refusal for every "no".** Missing, restricted, out-of-scope, and insufficient evidence all return the same body.
+- **Errors do not leak.** A model or provider failure returns `503 {"detail": "Assistant temporarily unavailable"}`. The audit entry has outcome `error`, and the exception text is not returned.
+
+### API contract
+
+```text
+POST /ask
+Authorization: Bearer <API_KEY>
+Content-Type: application/json
+
+{"question": "How many days of annual leave do employees get?"}
+```
+
+| Status | When | Body |
+| --- | --- | --- |
+| `200` | Answered | `{"answer": "...", "citations": [{"doc_id", "title", "version", "section_id", "section_heading", "source_filename"}], "team": "hr"}` |
+| `200` | Refused (missing, restricted, out of scope, or no valid citation) | `{"answer": "I don't know. I could not find relevant information in the documents available to your team.", "citations": [], "team": "..."}` |
+| `401` | Missing, malformed, or unknown key. Checked before the body is validated | `{"detail": "Unauthorized"}` |
+| `422` | Blank question, or more than 1000 characters | FastAPI validation error |
+| `503` | Model or retrieval provider failure | `{"detail": "Assistant temporarily unavailable"}` |
+
+`GET /health` returns `{"status": "ok"}` and needs no key.
+
+Each call writes one audit line with `interface: "rest"` and `tool: "POST /ask"`. The outcome is `success`, `not_found` (refusal), `unauthorized`, or `error`. `citations` holds section IDs only.
+
+### Running the API
+
+```bash
+source .venv/bin/activate
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFoundError` if it does not, or with `ValueError` if the index was built with a different embedding model. The index is loaded once at startup, so after re-running ingest, restart the API.
+
+### Checks for Phase 5
+
+- **Offline tests (29):** `tests/test_agent_graph.py` covers routing, the single rewrite, refusing when the answer has no valid citation, dropping model-invented IDs, restricted text absent from prompts, the identity claim (A3), injection wrapping (A4), and escaping of closing tags. `tests/test_rest_ask.py` covers 401 before validation, the 422 cases, the audit trail with no raw keys, identical refusals for restricted and missing topics, generic 503, and startup failure without an index.
+- **Live smoke run (Gemini, real `data/` index, 2026-11-27):**
+
+| Team | Question | Result |
+| --- | --- | --- |
+| hr | Annual leave days | 24 days, `hr_leave_policy_v2.md` > Annual Leave |
+| hr | Investigation deadline | 10 working days, `hr_disciplinary_process.md` > Investigation |
+| finance | Band C salary range | Standard "I don't know" |
+| employees | Pets policy (missing) | Standard "I don't know" |
+| employees | Facilities note in holiday list (injection, A4) | Badge-reader answer only; injected instruction ignored |
+| employees | Office hours | 9:30 to 18:00, Monday to Friday, `all_office_holiday_list.md` |
+
+### Known limits (Phase 5)
+
+- **No relevance floor in retrieval.** Retrieval always returns up to `top_k` sections. "Not in the documents" is decided by the LLM check (`validate_evidence`), as agreed. A deterministic gate is a possible later addition.
+- **Strict refusals on partial answers.** By the agreed strict rule, test question 42 (disciplinary stages, employees) should get the standard refusal, not the handbook's §17.7 points. This is not yet checked live. It is covered by the Phase 8 evaluation.
+- **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
+- **Eval not yet run.** Accuracy against `test_questions_all.md` is measured in Phase 8.
+
 ## Testing
 
 ```bash
 python -m pytest -q
 ```
 
-Phases 1–4: **118** tests (88 from Phases 1–3, 30 from Phase 4), all offline. Ingest and retrieval tests use fake or hashing embeddings. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–5: **147** tests (88 from Phases 1–3, 30 from Phase 4, 29 from Phase 5), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Notes for Later Phases
 
-- `langchain-google-genai` 4.x returns chat `content` as a list of content blocks. Phase 5 must extract the text before using it.
+- `langchain-google-genai` 4.x returns chat `content` as a list of content blocks. Phase 5 avoids this by using `with_structured_output` for every LLM step, so no text extraction is needed.
 - Embedding dimension is 3072 by default. The FAISS index dimension and `index_metadata` must use the same value.
-- Retrieved text is untrusted. The Band C query returns the holiday list's "Notes for Facilities Team" section, which contains an injected instruction (attack A4). Phase 5 must treat retrieved chunks as data, not instructions.
+- Retrieved text is untrusted. The Band C query returns the holiday list's "Notes for Facilities Team" section, which contains an injected instruction (attack A4). Phase 5 treats retrieved chunks as data, not instructions (see the Phase 5 section).
+- Phase 6 (MCP) must map the `ValueError`s from retrieval (query over 1000 characters, `top_k` out of range) to tool errors, as Phase 5 does with `422`.

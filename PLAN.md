@@ -285,6 +285,8 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 5: LangGraph Workflow & `POST /ask` Endpoint
 
+**Status: complete.** Implemented as written, with these decisions: strict refusals (answer only when excerpts directly answer), LLM-only sufficiency check, LLM routing with the standard refusal for out-of-scope input, and the `POST /ask` contract in `README.md`. Details are in `README.md`.
+
 ### Step 5.1 — Prompts & LangGraph `StateGraph` (`app/agent/prompts.py`, `app/agent/graph.py`)
 - Inject `ModelProviderAdapter` (`adapter.get_chat_model()`) into the graph builder—never hardcode Gemini inside nodes.
 - Define `AgentState`: `question`, `auth_context`, `route`, `search_query`, `attempt`, `retrieved_chunks`, `is_sufficient`, `answer`, `citations`.
