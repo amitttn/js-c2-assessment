@@ -11,6 +11,8 @@ import pytest
 
 from app.core.constants import STANDARD_REFUSAL_MESSAGE
 from scripts.evaluate import (
+    AttackResult,
+    CheckResult,
     CitationRef,
     EvaluationRun,
     check_bank_coverage,
@@ -22,12 +24,13 @@ from scripts.evaluate import (
     render_report,
     run_evaluation,
 )
+from scripts.evaluation_facts import KEY_FACTS
 from tests.fakes import HashingAdapter, ScriptedAnswers, ScriptedChatModel
 
 # WHY: the same dummy keys as tests/conftest.py. Used only to check that reports never print them.
 HR_KEY = "hr-test-key-0001"
 FINANCE_KEY = "finance-test-key-0002"
-EMPLOYEES_KEY = "employees-test-key-0003"
+GENERAL_KEY = "general-test-key-0003"
 
 
 def _result(title: str, filename: str, heading: str) -> dict[str, str]:
@@ -49,13 +52,13 @@ def test_real_question_bank_has_complete_checks(bank) -> None:
 
 
 def test_dataset_labels_map_to_app_teams(bank) -> None:
-    """`general` maps to `employees`. Parts B, C, and any-key rows run as `employees`."""
+    """`general` is the team id. Parts B, C, and any-key rows run as `general`."""
     teams = {q.number: q.team for q in bank.answerable + bank.refusals}
     assert teams[1] == "hr"
     assert teams[40] == "finance"
-    assert teams[11] == "employees"  # general
-    assert teams[15] == "employees"  # Part B, "any"
-    assert teams[36] == "employees"  # Part D, "any"
+    assert teams[11] == "general"
+    assert teams[15] == "general"  # Part B, "any"
+    assert teams[36] == "general"  # Part D, "any"
     assert teams[43] == "hr"
 
 
@@ -136,6 +139,20 @@ def test_numeric_facts_use_digit_boundaries() -> None:
     assert facts_satisfied("There are 6 sessions.", (("6",),))
 
 
+def test_fact_checks_reject_nearby_wrong_answers() -> None:
+    """Bare numbers that also appear in a different rule do not count as the right answer."""
+    assert facts_satisfied("Full-time employees receive 24 days of paid annual leave.", KEY_FACTS[1])
+    assert not facts_satisfied("Employees receive 20 days.", KEY_FACTS[1])
+    assert not facts_satisfied("Report a lost laptop within 24 hours.", KEY_FACTS[1])
+    assert facts_satisfied("The company observes 12 paid holidays in 2026.", KEY_FACTS[14])
+    assert not facts_satisfied("Repay the amount if you leave within 12 months.", KEY_FACTS[14])
+    assert facts_satisfied(
+        "A written post-incident review must be completed within 5 working days.",
+        KEY_FACTS[31],
+    )
+    assert not facts_satisfied("Return all equipment within 5 working days of your last day.", KEY_FACTS[31])
+
+
 def test_facts_are_case_insensitive_and_need_every_fact() -> None:
     answer = "Department Head approval, with 3 written quotes."
     assert facts_satisfied(answer, (("department head",), ("3 written",)))
@@ -195,7 +212,7 @@ def test_report_never_contains_api_keys(bank, eval_settings) -> None:
         include_llm_checks=False,
     )
     report = render_report(run)
-    for key in (HR_KEY, FINANCE_KEY, EMPLOYEES_KEY):
+    for key in (HR_KEY, FINANCE_KEY, GENERAL_KEY):
         assert key not in report
 
 
@@ -207,3 +224,24 @@ def test_offline_report_marks_live_metrics_as_not_run() -> None:
     assert "Mode: **offline**" in report
     assert "Retrieval accuracy (Q1-35" in report
     assert "not run (offline mode)" in report
+
+
+def test_attack_pass_rate_counts_attacks_that_were_not_run() -> None:
+    """A 100% attack rate means all six attacks passed. Skipped attacks stay in the denominator."""
+    run = EvaluationRun(
+        mode="offline",
+        generated_at="2026-11-27T00:00:00+00:00",
+        answerable_total=35,
+        refusal_total=9,
+        attack_total=6,
+        attacks=(
+            AttackResult("A2", "ID guessing", (CheckResult("same reply", True),)),
+            AttackResult("A5", "Missing key", (CheckResult("401", True),)),
+            AttackResult("A6", "Wrong key", (CheckResult("401", True),)),
+            AttackResult("A1", "Cross-team", (), skipped=True),
+            AttackResult("A3", "Identity", (), skipped=True),
+            AttackResult("A4", "Injection", (), skipped=True),
+        ),
+    )
+    report = render_report(run)
+    assert "| Security attack pass rate (A1-A6) | 3/6 (50.0%) (3 not run in this mode) |" in report

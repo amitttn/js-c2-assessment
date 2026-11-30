@@ -21,7 +21,7 @@ _APP_ENV_VARS = (
     "GEMINI_EMBEDDING_MODEL",
     "HR_API_KEY",
     "FINANCE_API_KEY",
-    "EMPLOYEES_API_KEY",
+    "GENERAL_API_KEY",
 )
 
 _DOCS_DIR = Path(__file__).resolve().parents[1] / "docs"
@@ -54,7 +54,7 @@ def eval_settings(tmp_path_factory: pytest.TempPathFactory) -> Settings:
         _env_file=None,
         hr_api_key=SecretStr("hr-test-key-0001"),
         finance_api_key=SecretStr("finance-test-key-0002"),
-        employees_api_key=SecretStr("employees-test-key-0003"),
+        general_api_key=SecretStr("general-test-key-0003"),
         data_dir=data,
         docs_dir=_DOCS_DIR,
         log_dir=base / "logs",

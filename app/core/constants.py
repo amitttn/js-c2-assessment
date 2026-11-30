@@ -6,10 +6,10 @@ layer can depend on it without cycles.
 
 from typing import Final
 
-# Team identifiers. "employees" is the application name for the dataset label "general".
+# Team identifiers. These match the answer key: hr, finance, and general.
 TEAM_HR: Final[str] = "hr"
 TEAM_FINANCE: Final[str] = "finance"
-TEAM_EMPLOYEES: Final[str] = "employees"
+TEAM_GENERAL: Final[str] = "general"
 
 # Access scope assigned to documents visible to every team.
 SCOPE_ALL: Final[str] = "all"

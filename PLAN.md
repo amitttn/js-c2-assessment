@@ -145,7 +145,7 @@
   GEMINI_EMBEDDING_MODEL=gemini-embedding-001
   HR_API_KEY=replace_with_hr_key
   FINANCE_API_KEY=replace_with_finance_key
-  EMPLOYEES_API_KEY=replace_with_employees_key
+  GENERAL_API_KEY=replace_with_general_key
   DATA_DIR=./data
   DOCS_DIR=./docs
   LOG_DIR=./logs
@@ -154,14 +154,14 @@
 - In `app/core/constants.py`, centralize shared constants (DRY):
   - Standardized refusal string (`"I don't know. I could not find relevant information in the documents available to your team."`).
   - Standardized not-found string (`"Section not found."`).
-  - Team identifiers (`hr`, `finance`, `employees`).
+  - Team identifiers (`hr`, `finance`, `general`).
 - In `app/core/config.py`:
   - Load settings via `pydantic-settings`.
-  - API keys are read from env vars `HR_API_KEY`, `FINANCE_API_KEY`, and `EMPLOYEES_API_KEY` (never hardcoded). `configured_team_keys` in `app/core/config.py` builds the key-to-team mapping. An empty value disables that team. *(Changed from the original plan of a static mapping in Python code, so no secret lives in source.)*
+  - API keys are read from env vars `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` (never hardcoded). `configured_team_keys` in `app/core/config.py` builds the key-to-team mapping. An empty value disables that team. *(Changed from the original plan of a static mapping in Python code, so no secret lives in source.)*
   - Provide one shared helper `get_allowed_doc_scopes(team: str) -> list[str]`:
     - `"hr"` → `["hr", "all"]`
     - `"finance"` → `["finance", "all"]`
-    - `"employees"` → `["all"]`
+    - `"general"` → `["all"]`
 
 ### Step 1.3 — LangChain LLM & Embedding Adapter (`app/llm/`)
 - `app/llm/base.py`: Define an abstract base class / protocol `ModelProviderAdapter` with:
@@ -190,7 +190,7 @@
 
 ### Step 2.2 — Structured Audit Logger (`app/core/audit.py`)
 - Write one shared `AuditLogger` writing structured JSON lines to `logs/audit.jsonl` (and Python `logging` stdout).
-- Fields per entry: `timestamp` (UTC ISO-8601), `interface` (`rest` | `mcp`), `team` (`hr` | `finance` | `employees` | `anonymous`), `tool` (`POST /ask` | `search_knowledge` | `get_document_section` | `list_sources`), `query` (sanitized query or `section_id`), `outcome` (`success` | `not_found` | `unauthorized` | `error`), `citations` (IDs only, optional).
+- Fields per entry: `timestamp` (UTC ISO-8601), `interface` (`rest` | `mcp`), `team` (`hr` | `finance` | `general` | `anonymous`), `tool` (`POST /ask` | `search_knowledge` | `get_document_section` | `list_sources`), `query` (sanitized query or `section_id`), `outcome` (`success` | `not_found` | `unauthorized` | `error`), `citations` (IDs only, optional).
 - **Rule:** Never log raw API keys or any document/section body text.
 - **Verification + README Checkpoint:**
   - Run unit tests verifying `401` on missing/invalid keys and confirming audit log lines contain no raw keys.
@@ -304,7 +304,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 - Log via `AuditLogger` (`interface="rest"`, `tool="POST /ask"`).
 - Return `{ "answer": "...", "citations": [...], "team": "..." }`.
 - **Verification + README Checkpoint:**
-  - Test `POST /ask` locally with `uvicorn` + `curl`/Postman across `hr`, `finance`, and `employees` keys.
+  - Test `POST /ask` locally with `uvicorn` + `curl`/Postman across `hr`, `finance`, and `general` keys.
   - Add the LangGraph Mermaid diagram and `POST /ask` API contract to `README.md`.
 
 ---
@@ -372,7 +372,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ### Step 8.2 — Dynamic Evaluation (`scripts/evaluate.py` → `EVALUATION_REPORT.md`)
 - Parse all questions, expected answers/citations, refusal cases, attacks (`A1`–`A6`), and Part F checks **dynamically** from `test_questions_all.md` (no hardcoded counts).
-- Map dataset label `general` → application team `employees` inside the evaluation runner only.
+- The answer key's team id `general` is the application team id. Parts that say "any" key run as `general`.
 - *(Optional, non-blocking)* Part G chunking comparison (`##` chapters vs `###` subsections).
 - Output `EVALUATION_REPORT.md` with **distinct** metrics:
   - Retrieval accuracy
@@ -385,7 +385,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 9: Final Review & Demo Preparation
 
-**Status: partly done.** README reviewed against the code (paths, env vars, Mermaid graph, adapter steps, test list); stale phase labels and duplicate tree entries fixed; suite still 224 passed. Open: live evaluation (needs team keys in `.env` and approval), Docker build/up check (needs Docker daemon), and the screen recording (user-made, skipped for now).
+**Status: partly done.** README reviewed against the code (paths, env vars, Mermaid graph, adapter steps, test list); stale phase labels and duplicate tree entries fixed; suite still 226 passed. Open: live evaluation (needs team keys in `.env` and approval), Docker build/up check (needs Docker daemon), and the screen recording (user-made, skipped for now).
 
 1. **Final `README.md` Polish:** Review `README.md` end-to-end as an LLM/human reviewer—verify all paths, env vars, Mermaid graph diagram, adapter instructions, and evaluation metrics match the final code.
 2. **4–5 Minute Screen Recording:**

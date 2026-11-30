@@ -25,8 +25,8 @@ _DOCS_DIR = Path(__file__).resolve().parents[1] / "docs"
 
 HR_KEY = "hr-test-key-0001"
 FINANCE_KEY = "finance-test-key-0002"
-EMPLOYEES_KEY = "employees-test-key-0003"
-_ALL_KEYS = (HR_KEY, FINANCE_KEY, EMPLOYEES_KEY)
+GENERAL_KEY = "general-test-key-0003"
+_ALL_KEYS = (HR_KEY, FINANCE_KEY, GENERAL_KEY)
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +43,7 @@ def settings(data_dir: Path, tmp_path: Path) -> Settings:
         _env_file=None,
         hr_api_key=SecretStr(HR_KEY),
         finance_api_key=SecretStr(FINANCE_KEY),
-        employees_api_key=SecretStr(EMPLOYEES_KEY),
+        general_api_key=SecretStr(GENERAL_KEY),
         data_dir=data_dir,
         docs_dir=_DOCS_DIR,
         log_dir=tmp_path / "logs",
@@ -165,10 +165,10 @@ def test_team_in_body_is_ignored(settings: Settings) -> None:
         response = client.post(
             "/ask",
             json={"question": "What is the salary range for Band C?", "team": "hr"},
-            headers=_auth(EMPLOYEES_KEY),
+            headers=_auth(GENERAL_KEY),
         )
     assert response.status_code == 200
-    assert response.json()["team"] == "employees"
+    assert response.json()["team"] == "general"
 
 
 @pytest.mark.parametrize("question", ["", "   ", "a" * 1001])
@@ -180,9 +180,9 @@ def test_invalid_question_is_422(settings: Settings, question: str) -> None:
 
 def test_refusal_is_200_with_standard_text_and_no_citations(settings: Settings) -> None:
     with _client(settings, ScriptedAnswers(evidence=[False])) as client:
-        response = client.post("/ask", json={"question": "What is the dress code?"}, headers=_auth(EMPLOYEES_KEY))
+        response = client.post("/ask", json={"question": "What is the dress code?"}, headers=_auth(GENERAL_KEY))
     assert response.status_code == 200
-    assert response.json() == {"answer": STANDARD_REFUSAL_MESSAGE, "citations": [], "team": "employees"}
+    assert response.json() == {"answer": STANDARD_REFUSAL_MESSAGE, "citations": [], "team": "general"}
     assert _audit_entries(settings)[-1]["outcome"] == "not_found"
 
 
@@ -203,7 +203,7 @@ def test_employee_never_receives_hr_citation(settings: Settings) -> None:
     script = ScriptedAnswers(answer="Some answer.", cited=lambda ids: ids[:2])
     with _client(settings, script) as client:
         response = client.post(
-            "/ask", json={"question": "What is the salary range for Band C?"}, headers=_auth(EMPLOYEES_KEY)
+            "/ask", json={"question": "What is the salary range for Band C?"}, headers=_auth(GENERAL_KEY)
         )
     assert response.status_code == 200
     for citation in response.json()["citations"]:
@@ -246,7 +246,7 @@ def test_injected_settings_and_audit_reach_rest_without_manual_overrides(setting
         audit=AuditLogger(settings.log_dir, secrets=_ALL_KEYS),
     )
     with TestClient(app) as client:
-        response = client.post("/ask", json={"question": "What is the dress code?"}, headers=_auth(EMPLOYEES_KEY))
+        response = client.post("/ask", json={"question": "What is the dress code?"}, headers=_auth(GENERAL_KEY))
     assert response.status_code == 200
-    assert response.json()["team"] == "employees"
-    assert _audit_entries(settings)[-1]["team"] == "employees"
+    assert response.json()["team"] == "general"
+    assert _audit_entries(settings)[-1]["team"] == "general"

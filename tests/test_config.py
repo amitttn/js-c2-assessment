@@ -26,7 +26,7 @@ def _settings(**overrides: object) -> Settings:
     [
         ("hr", ["hr", "all"]),
         ("finance", ["finance", "all"]),
-        ("employees", ["all"]),
+        ("general", ["all"]),
     ],
 )
 def test_allowed_doc_scopes_per_team(team: str, expected: list[str]) -> None:
@@ -37,7 +37,7 @@ def test_allowed_doc_scopes_per_team(team: str, expected: list[str]) -> None:
 def test_allowed_doc_scopes_fails_closed_for_unknown_team() -> None:
     """An unknown team raises instead of silently broadening access."""
     with pytest.raises(ValueError, match="Unknown team"):
-        get_allowed_doc_scopes("general")
+        get_allowed_doc_scopes("interns")
 
 
 def test_resolve_team_maps_each_configured_key() -> None:
@@ -45,12 +45,12 @@ def test_resolve_team_maps_each_configured_key() -> None:
     settings = _settings(
         hr_api_key="hr-test-value",
         finance_api_key="finance-test-value",
-        employees_api_key="employees-test-value",
+        general_api_key="general-test-value",
     )
 
     assert resolve_team_from_api_key(settings, "hr-test-value") == "hr"
     assert resolve_team_from_api_key(settings, "finance-test-value") == "finance"
-    assert resolve_team_from_api_key(settings, "employees-test-value") == "employees"
+    assert resolve_team_from_api_key(settings, "general-test-value") == "general"
 
 
 @pytest.mark.parametrize("presented", [None, "", "   ", "wrong-test-value"])
@@ -64,9 +64,9 @@ def test_resolve_team_rejects_missing_empty_or_unknown_key(presented: str | None
 @pytest.mark.parametrize("blank", ["", "   "])
 def test_blank_configured_key_is_disabled(blank: str) -> None:
     """An unset, empty, or whitespace-only team key is disabled and cannot match anything."""
-    settings = _settings(hr_api_key=blank, finance_api_key=None, employees_api_key="employees-test-value")
+    settings = _settings(hr_api_key=blank, finance_api_key=None, general_api_key="general-test-value")
 
-    assert configured_team_keys(settings).keys() == {"employees"}
+    assert configured_team_keys(settings).keys() == {"general"}
     assert resolve_team_from_api_key(settings, blank) is None
 
 

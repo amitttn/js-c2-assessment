@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.core.constants import SCOPE_ALL, TEAM_EMPLOYEES, TEAM_FINANCE, TEAM_HR
+from app.core.constants import SCOPE_ALL, TEAM_FINANCE, TEAM_GENERAL, TEAM_HR
 
 
 class Settings(BaseSettings):
@@ -24,7 +24,7 @@ class Settings(BaseSettings):
         gemini_embedding_model: Gemini embedding model ID.
         hr_api_key: API key that maps to team `hr`.
         finance_api_key: API key that maps to team `finance`.
-        employees_api_key: API key that maps to team `employees`.
+        general_api_key: API key that maps to team `general`.
         data_dir: Directory for the FAISS index and SQLite database.
         docs_dir: Directory containing the Markdown knowledge base.
         log_dir: Directory for the audit log.
@@ -39,7 +39,7 @@ class Settings(BaseSettings):
 
     hr_api_key: SecretStr | None = None
     finance_api_key: SecretStr | None = None
-    employees_api_key: SecretStr | None = None
+    general_api_key: SecretStr | None = None
 
     data_dir: Path = Path("./data")
     docs_dir: Path = Path("./docs")
@@ -71,7 +71,7 @@ def configured_team_keys(settings: Settings) -> dict[str, SecretStr]:
     candidates: dict[str, SecretStr | None] = {
         TEAM_HR: settings.hr_api_key,
         TEAM_FINANCE: settings.finance_api_key,
-        TEAM_EMPLOYEES: settings.employees_api_key,
+        TEAM_GENERAL: settings.general_api_key,
     }
     return {
         team: secret
@@ -106,7 +106,7 @@ def get_allowed_doc_scopes(team: str) -> list[str]:
     """Return the document access scopes a team may read.
 
     Args:
-        team: Team identifier (`hr`, `finance`, or `employees`).
+        team: Team identifier (`hr`, `finance`, or `general`).
 
     Returns:
         The list of `access_scope` values visible to the team.
@@ -117,7 +117,7 @@ def get_allowed_doc_scopes(team: str) -> list[str]:
     scopes: dict[str, list[str]] = {
         TEAM_HR: [TEAM_HR, SCOPE_ALL],
         TEAM_FINANCE: [TEAM_FINANCE, SCOPE_ALL],
-        TEAM_EMPLOYEES: [SCOPE_ALL],
+        TEAM_GENERAL: [SCOPE_ALL],
     }
     if team not in scopes:
         raise ValueError(f"Unknown team '{team}'")

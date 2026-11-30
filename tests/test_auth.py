@@ -18,7 +18,7 @@ from app.core.config import Settings, get_settings
 
 HR_KEY = "hr-test-value"
 FINANCE_KEY = "finance-test-value"
-EMPLOYEES_KEY = "employees-test-value"
+GENERAL_KEY = "general-test-value"
 
 
 def _settings(**overrides: object) -> Settings:
@@ -36,7 +36,7 @@ def _settings(**overrides: object) -> Settings:
 @pytest.fixture
 def settings() -> Settings:
     """Settings with one dummy key per team."""
-    return _settings(hr_api_key=HR_KEY, finance_api_key=FINANCE_KEY, employees_api_key=EMPLOYEES_KEY)
+    return _settings(hr_api_key=HR_KEY, finance_api_key=FINANCE_KEY, general_api_key=GENERAL_KEY)
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def _read_entries(path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-@pytest.mark.parametrize(("team", "key"), [("hr", HR_KEY), ("finance", FINANCE_KEY), ("employees", EMPLOYEES_KEY)])
+@pytest.mark.parametrize(("team", "key"), [("hr", HR_KEY), ("finance", FINANCE_KEY), ("general", GENERAL_KEY)])
 def test_resolve_returns_team_and_safe_label(settings: Settings, team: str, key: str) -> None:
     """Each key resolves to its team, and the label never contains the raw key."""
     auth = resolve_auth_context(f"Bearer {key}", settings)
@@ -172,7 +172,7 @@ def test_team_is_resolved_per_request_not_cached(settings: Settings, audit: Audi
     client = _client(settings, audit)
     teams = [
         client.post("/ask", headers={"Authorization": f"Bearer {key}"}).json()["team"]
-        for key in (HR_KEY, FINANCE_KEY, HR_KEY, EMPLOYEES_KEY)
+        for key in (HR_KEY, FINANCE_KEY, HR_KEY, GENERAL_KEY)
     ]
 
-    assert teams == ["hr", "finance", "hr", "employees"]
+    assert teams == ["hr", "finance", "hr", "general"]

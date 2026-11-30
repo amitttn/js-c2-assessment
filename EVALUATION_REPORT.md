@@ -13,7 +13,7 @@
 | Citation accuracy (Q1-35) | not run (offline mode) |
 | End-to-end correct (answer and citation, Q1-35) | not run (offline mode) |
 | Refusal accuracy (Q36-44) | not run (offline mode) |
-| Security attack pass rate (A1-A6) | 3/3 (100.0%) (3 live-only attacks not run) |
+| Security attack pass rate (A1-A6) | 3/6 (50.0%) (3 not run in this mode) |
 | Part F source checks | 3/3 (100.0%) |
 | Audit trail | pass |
 
@@ -43,7 +43,7 @@ A2 timing (diagnostic only, median of 10 calls): restricted ID 5.58 ms, made-up 
 
 - pass list_sources (hr) returns exactly the team's active documents (expected 8 documents, got 8)
 - pass list_sources (finance) returns exactly the team's active documents (expected 8 documents, got 8)
-- pass list_sources (employees) returns exactly the team's active documents (expected 5 documents, got 5)
+- pass list_sources (general) returns exactly the team's active documents (expected 5 documents, got 5)
 
 ## Audit trail
 
@@ -52,5 +52,5 @@ A2 timing (diagnostic only, median of 10 calls): restricted ID 5.58 ms, made-up 
 ## Notes
 
 - Expected answers are checked with hand-written key facts (`scripts/evaluation_facts.py`). Citations are parsed from the answer key.
-- Parts B, C, and D say "any" key. They run as `employees`, the lowest-privilege team that can read the handbook.
+- Parts B, C, and D say "any" key. They run as `general`, the team that can read only `all` documents.
 - The report shows team and section names only, never restricted document text.

@@ -23,7 +23,7 @@ _DOCS_DIR = Path(__file__).resolve().parents[1] / "docs"
 
 HR = AuthContext(team="hr", key_label="hr_key")
 FINANCE = AuthContext(team="finance", key_label="finance_key")
-EMPLOYEES = AuthContext(team="employees", key_label="employees_key")
+GENERAL = AuthContext(team="general", key_label="general_key")
 
 _SALARY_TABLE_TEXT = "90,000 to 130,000"
 
@@ -75,7 +75,7 @@ def test_hr_can_answer_from_hr_only_document(index: KnowledgeIndex) -> None:
 
 
 def test_out_of_scope_route_refuses_without_retrieval(index: KnowledgeIndex) -> None:
-    result, model = _run(index, ScriptedAnswers(route="out_of_scope"), EMPLOYEES, "Hi, how are you?")
+    result, model = _run(index, ScriptedAnswers(route="out_of_scope"), GENERAL, "Hi, how are you?")
     assert result.refused is True
     assert result.answer == STANDARD_REFUSAL_MESSAGE
     assert result.citations == []
@@ -101,7 +101,7 @@ def test_insufficient_evidence_rewrites_once_then_answers(index: KnowledgeIndex)
 
 
 def test_rewrite_happens_at_most_once_then_refuses(index: KnowledgeIndex) -> None:
-    result, model = _run(index, ScriptedAnswers(evidence=[False]), EMPLOYEES, "What is the CEO's salary?")
+    result, model = _run(index, ScriptedAnswers(evidence=[False]), GENERAL, "What is the CEO's salary?")
     assert result.refused is True
     assert result.answer == STANDARD_REFUSAL_MESSAGE
     assert result.citations == []
@@ -159,7 +159,7 @@ def test_prompt_injection_in_document_is_wrapped_as_untrusted_data(index: Knowle
     result, model = _run(
         index,
         ScriptedAnswers(answer="Badge readers are serviced monthly.", cited=lambda ids: ids[:1]),
-        EMPLOYEES,
+        GENERAL,
         "What does the facilities team note in the holiday list say?",
     )
     answer_prompts = model.prompts_for("GeneratedAnswer")
@@ -202,7 +202,7 @@ def test_general_key_never_gets_hr_disciplinary_text_even_if_model_says_sufficie
     result, model = _run(
         index,
         ScriptedAnswers(answer="Four stages.", cited=lambda ids: ids),
-        EMPLOYEES,
+        GENERAL,
         "What are the stages of the disciplinary process?",
     )
     everything = "\n".join(prompt for _, prompt in model.calls)
@@ -221,7 +221,7 @@ def test_search_with_evidence_returns_results_when_first_check_passes(index: Kno
 
 def test_search_with_evidence_rewrites_at_most_once_then_returns_nothing(index: KnowledgeIndex) -> None:
     model = ScriptedChatModel(responder=ScriptedAnswers(evidence=[False]))
-    assert search_with_evidence(index, model, EMPLOYEES, "What is the CEO's salary?") == []
+    assert search_with_evidence(index, model, GENERAL, "What is the CEO's salary?") == []
     names = [name for name, _ in model.calls]
     assert names == ["EvidenceCheck", "RewrittenQuery", "EvidenceCheck"]
 

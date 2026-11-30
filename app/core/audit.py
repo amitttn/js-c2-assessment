@@ -26,7 +26,7 @@ from app.core.constants import (
     OUTCOME_SUCCESS,
     OUTCOME_UNAUTHORIZED,
     TEAM_ANONYMOUS,
-    TEAM_EMPLOYEES,
+    TEAM_GENERAL,
     TEAM_FINANCE,
     TEAM_HR,
 )
@@ -36,7 +36,7 @@ MAX_QUERY_CHARS = 200
 
 VALID_INTERFACES = frozenset({INTERFACE_REST, INTERFACE_MCP})
 VALID_OUTCOMES = frozenset({OUTCOME_SUCCESS, OUTCOME_NOT_FOUND, OUTCOME_UNAUTHORIZED, OUTCOME_ERROR})
-VALID_TEAMS = frozenset({TEAM_HR, TEAM_FINANCE, TEAM_EMPLOYEES, TEAM_ANONYMOUS})
+VALID_TEAMS = frozenset({TEAM_HR, TEAM_FINANCE, TEAM_GENERAL, TEAM_ANONYMOUS})
 
 _logger = logging.getLogger("secure_kb.audit")
 _BEARER_TOKEN_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
@@ -139,7 +139,7 @@ class AuditLogger:
 
         Args:
             interface: `rest` or `mcp`.
-            team: `hr`, `finance`, `employees`, or `anonymous`.
+            team: `hr`, `finance`, `general`, or `anonymous`.
             tool: Endpoint or tool name, e.g. `POST /ask` or `search_knowledge`.
             query: Raw query or section ID. Sanitized before it is written.
             outcome: `success`, `not_found`, `unauthorized`, or `error`.

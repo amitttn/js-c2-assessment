@@ -31,7 +31,7 @@ def test_record_appends_one_json_line_with_required_fields(logger: AuditLogger) 
         outcome="success",
         citations=["hr-leave-policy-v2::annual-leave"],
     )
-    logger.record(interface="mcp", team="employees", tool="list_sources", query="", outcome="success")
+    logger.record(interface="mcp", team="general", tool="list_sources", query="", outcome="success")
 
     lines = logger.path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
@@ -59,7 +59,7 @@ def test_log_directory_is_created(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("interface", "smtp"), ("team", "general"), ("outcome", "maybe")],
+    [("interface", "smtp"), ("team", "interns"), ("outcome", "maybe")],
 )
 def test_unknown_interface_team_or_outcome_is_rejected(logger: AuditLogger, field: str, value: str) -> None:
     """Unrecognized values fail loudly instead of writing a misleading entry."""

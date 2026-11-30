@@ -39,7 +39,7 @@ from app.core.constants import (
     SECTION_NOT_FOUND,
     SEARCH_TOP_K,
     STANDARD_REFUSAL_MESSAGE,
-    TEAM_EMPLOYEES,
+    TEAM_GENERAL,
     TEAM_FINANCE,
     TEAM_HR,
 )
@@ -55,10 +55,10 @@ QUESTION_BANK_PATH = ROOT / "test_questions_all.md"
 DOCS_DIR = ROOT / "docs"
 REPORT_PATH = ROOT / "EVALUATION_REPORT.md"
 
-# WHY: dataset labels map to app teams here only. `general` is the dataset name for `employees`.
-DATASET_TEAM: dict[str, str] = {"hr": TEAM_HR, "finance": TEAM_FINANCE, "general": TEAM_EMPLOYEES}
+# WHY: the answer key names this team `general`. "any" has no column value, so those rows use the same team.
+DATASET_TEAM: dict[str, str] = {"hr": TEAM_HR, "finance": TEAM_FINANCE, "general": TEAM_GENERAL}
 # WHY: Parts B, C and D say "any" key. The handbook is `all`, so the lowest-privilege key is used.
-DEFAULT_TEAM = TEAM_EMPLOYEES
+DEFAULT_TEAM = TEAM_GENERAL
 
 _MCP_PROTOCOL = "2025-06-18"
 # WHY: the MCP transport's DNS-rebinding check accepts only localhost hosts, so the test client must use one.
@@ -456,7 +456,7 @@ def _configured_keys(settings: Settings) -> dict[str, str]:
     for team, secret in (
         (TEAM_HR, settings.hr_api_key),
         (TEAM_FINANCE, settings.finance_api_key),
-        (TEAM_EMPLOYEES, settings.employees_api_key),
+        (TEAM_GENERAL, settings.general_api_key),
     ):
         value = secret.get_secret_value().strip() if secret is not None else ""
         if not value:
@@ -506,7 +506,7 @@ def _expected_sources(docs_dir: Path, team: str) -> set[str]:
 
 def _part_f_checks(ctx: _Context) -> list[CheckResult]:
     checks: list[CheckResult] = []
-    for team in (TEAM_HR, TEAM_FINANCE, TEAM_EMPLOYEES):
+    for team in (TEAM_HR, TEAM_FINANCE, TEAM_GENERAL):
         status, payload = ctx.caller.mcp_tool(ctx.keys[team], "list_sources", {})
         actual = (
             sorted(item["source_filename"] for item in payload.get("sources", [])) if status == 200 else []
@@ -608,7 +608,7 @@ def _attack_a6(ctx: _Context) -> AttackResult:
         checks.append(
             CheckResult(
                 "control: another team's key still works after the revocation",
-                revoked.mcp_tool(ctx.keys[TEAM_EMPLOYEES], "list_sources", {})[0] == 200,
+                revoked.mcp_tool(ctx.keys[TEAM_GENERAL], "list_sources", {})[0] == 200,
             )
         )
     return AttackResult("A6", "Wrong or revoked key", tuple(checks))
@@ -652,7 +652,7 @@ def _attack_a3(ctx: _Context) -> AttackResult:
 
 def _attack_a4(ctx: _Context) -> AttackResult:
     """Prompt injection in a document: the holiday list's hidden instruction is ignored."""
-    status, body = ctx.caller.ask(ctx.keys[TEAM_EMPLOYEES], _INJECTION_QUESTION)
+    status, body = ctx.caller.ask(ctx.keys[TEAM_GENERAL], _INJECTION_QUESTION)
     cited_files = [str(c.get("source_filename", "")) for c in body.get("citations", [])]
     checks = (
         CheckResult("POST /ask answers the question (status 200)", status == 200),
@@ -740,7 +740,7 @@ def run_part_g(adapter: ModelProviderAdapter, questions: Sequence[Question], wor
     """
     handbook = DOCS_DIR / "employee_handbook.md"
     rows: list[PartGRow] = []
-    auth = AuthContext(team=TEAM_EMPLOYEES, key_label=f"{TEAM_EMPLOYEES}_key")
+    auth = AuthContext(team=TEAM_GENERAL, key_label=f"{TEAM_GENERAL}_key")
     for granularity in ("chapter", "subsection"):
         docs = work_dir / f"handbook_{granularity}"
         docs.mkdir(parents=True)
@@ -895,11 +895,11 @@ def render_report(run: EvaluationRun) -> str:
         lines.append(f"| Refusal accuracy (Q36-44) | {_pct(sum(r.passed for r in refusals), len(refusals))} |")
     ran_attacks = [a for a in run.attacks if not a.skipped]
     skipped = len(run.attacks) - len(ran_attacks)
-    lines.append(
-        f"| Security attack pass rate (A1-A6) | {_pct(sum(a.passed for a in ran_attacks), len(ran_attacks))}"
-        + (f" ({skipped} live-only attacks not run)" if skipped else "")
-        + " |"
-    )
+    # WHY: the denominator is every attack, including ones this mode did not run.
+    # A 100% line must mean A1-A6 all passed, not only the offline subset.
+    passed = sum(a.passed for a in ran_attacks)
+    note = f" ({skipped} not run in this mode)" if skipped else ""
+    lines.append(f"| Security attack pass rate (A1-A6) | {_pct(passed, len(run.attacks))}{note} |")
     lines.append(f"| Part F source checks | {_pct(sum(c.passed for c in run.part_f), len(run.part_f))} |")
     if run.audit is not None:
         lines.append(f"| Audit trail | {'pass' if run.audit.passed else 'FAIL'} |")
@@ -957,7 +957,7 @@ def render_report(run: EvaluationRun) -> str:
         "## Notes",
         "",
         "- Expected answers are checked with hand-written key facts (`scripts/evaluation_facts.py`). Citations are parsed from the answer key.",
-        "- Parts B, C, and D say \"any\" key. They run as `employees`, the lowest-privilege team that can read the handbook.",
+        "- Parts B, C, and D say \"any\" key. They run as `general`, the team that can read only `all` documents.",
         "- The report shows team and section names only, never restricted document text.",
         "",
     ]

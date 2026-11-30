@@ -4,8 +4,8 @@
 # Secrets (never commit real keys)
 .env
 
-# Runtime data and logs (mounted as Docker volumes)
-data/
+# Audit logs are runtime output. The search index in data/ stays in the tree so
+# `docker compose up --build` can copy it. Rebuild the image after a new ingest.
 logs/
 
 # Python caches and tooling

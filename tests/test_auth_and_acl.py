@@ -22,8 +22,8 @@ from tests.fakes import HashingAdapter, ScriptedAnswers, ScriptedChatModel
 
 HR_KEY = "hr-test-key-0001"
 FINANCE_KEY = "finance-test-key-0002"
-EMPLOYEES_KEY = "employees-test-key-0003"
-_KEYS = (HR_KEY, FINANCE_KEY, EMPLOYEES_KEY)
+GENERAL_KEY = "general-test-key-0003"
+_KEYS = (HR_KEY, FINANCE_KEY, GENERAL_KEY)
 _ASK = "How many days of annual leave do employees get?"
 _BAND_C = "What is the salary range for Band C?"
 

@@ -18,7 +18,7 @@ from typing import Final
 
 # Question number -> required facts. Each fact is a tuple of acceptable alternatives.
 KEY_FACTS: Final[dict[int, tuple[tuple[str, ...], ...]]] = {
-    1: (("24",),),
+    1: (("24 days", "twenty-four days", "twenty four days"),),
     2: (("5 days", "five days"), ("31 march", "march 31")),
     3: (("90,000", "90000"), ("130,000", "130000")),
     4: (("10 working days", "ten working days"),),
@@ -31,7 +31,7 @@ KEY_FACTS: Final[dict[int, tuple[tuple[str, ...], ...]]] = {
     11: (("9:30", "09:30"), ("18:00", "18.00", "6:00 pm", "6pm", "6 pm")),
     12: (("7 days", "seven days"), ("writing", "written")),
     13: (("14 characters", "14"), ("multi-factor", "multi factor", "mfa", "two-factor", "2fa")),
-    14: (("12", "twelve"),),
+    14: (("12", "twelve"), ("holiday", "holidays")),
     15: (("20",), ("30",), ("people",)),
     16: (("500",), ("30",)),
     17: (("60 days", "60-day", "60 day"), ("two weeks", "2 weeks", "every two weeks", "fortnight")),
@@ -48,7 +48,7 @@ KEY_FACTS: Final[dict[int, tuple[tuple[str, ...], ...]]] = {
     28: (("2 days", "two days", "2 paid"), ("250",)),
     29: (("60 days", "60-day", "sixty days"),),
     30: (("2 weeks", "two weeks", "2 week", "two week"), ("year",)),
-    31: (("5 working days", "five working days"),),
+    31: (("5 working days", "five working days"), ("post-incident", "post incident")),
     32: (("90 days", "90-day", "ninety days"),),
     33: (("1 hour", "one hour"), ("24 hours", "24-hour", "24 hour", "twenty-four hours")),
     34: (("6 months", "six months"),),

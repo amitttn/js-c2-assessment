@@ -30,17 +30,17 @@ app/
 ├── storage/
 │   ├── db.py            # SQLite schema (5 tables) and MetadataRepository
 │   └── vector_store.py  # FAISS IndexFlatIP wrapper (cosine via L2-normalized IP)
-└── services/
-    ├── ingestion.py     # Markdown parse, filename ACL, versioning, chunking, embed
-    ├── reranker.py      # Hybrid reranker: cosine + keyword overlap + heading bonus (pure)
-    └── retrieval.py     # KnowledgeIndex, ACL-enforced search, section lookup, list sources
-agent/
-├── prompts.py           # Grounded prompt templates; retrieved text wrapped as untrusted data
-└── graph.py             # LangGraph StateGraph for POST /ask (route, retrieve, validate, rewrite once, answer or refuse)
-interfaces/
-├── rest.py              # POST /ask and GET /health (FastAPI routes)
-└── mcp_server.py        # MCP server at /mcp: BearerAuthGuard + 3 tools (search_knowledge, get_document_section, list_sources)
-main.py                  # create_app(): lifespan loads the index and agent once, runs the MCP session manager, mounts routes
+├── services/
+│   ├── ingestion.py     # Markdown parse, filename ACL, versioning, chunking, embed
+│   ├── reranker.py      # Hybrid reranker: cosine + keyword overlap + heading bonus (pure)
+│   └── retrieval.py     # KnowledgeIndex, ACL-enforced search, section lookup, list sources
+├── agent/
+│   ├── prompts.py       # Grounded prompt templates; retrieved text wrapped as untrusted data
+│   └── graph.py         # LangGraph StateGraph for POST /ask (route, retrieve, validate, rewrite once, answer or refuse)
+├── interfaces/
+│   ├── rest.py          # POST /ask and GET /health (FastAPI routes)
+│   └── mcp_server.py    # MCP server at /mcp: BearerAuthGuard + 3 tools
+└── main.py              # create_app(): lifespan loads the index and agent once, mounts routes
 scripts/
 ├── ingest.py            # CLI: python -m scripts.ingest
 ├── evaluate.py          # Evaluation runner: parses test_questions_all.md, writes EVALUATION_REPORT.md (Phase 8)
@@ -62,7 +62,7 @@ tests/
 └── test_auth_and_acl.py # Attacks A1-A6 and parallel REST/MCP team isolation with audit check (Phase 8)
 EVALUATION_REPORT.md     # Evaluation output (written by `python -m scripts.evaluate`)
 docs/                    # Knowledge base (read-only source)
-data/                    # metadata.db + chunks.index (gitignored; built on the host, copied into the image)
+data/                    # metadata.db + chunks.index (kept in the tree so the image can be built)
 Dockerfile               # Python 3.14-slim image, non-root user, bakes in app/, scripts/, docs/, data/
 docker-compose.yml       # Single `api` service on 127.0.0.1:8000, env_file .env, logs volume
 .dockerignore            # Keeps .env, .venv, tests, and logs out of the build context
@@ -97,7 +97,7 @@ python -m pytest -q
 | `GEMINI_API_KEY` | Gemini API key (secret). |
 | `GEMINI_LLM_MODEL` | Chat model ID. Required. Not hardcoded. |
 | `GEMINI_EMBEDDING_MODEL` | Embedding model ID. Default `gemini-embedding-001`. |
-| `HR_API_KEY`, `FINANCE_API_KEY`, `EMPLOYEES_API_KEY` | One API key per team (secrets). An empty value disables that team. |
+| `HR_API_KEY`, `FINANCE_API_KEY`, `GENERAL_API_KEY` | One API key per team (secrets). An empty value disables that team. |
 | `DATA_DIR`, `DOCS_DIR`, `LOG_DIR` | Index/DB, knowledge base, and audit log locations. |
 
 ## Security Invariants
@@ -106,7 +106,7 @@ python -m pytest -q
 - Key comparison uses `hmac.compare_digest`. Empty or whitespace-only keys never match, and disabled teams are absent from the mapping.
 - `get_allowed_doc_scopes` fails closed on unknown teams (raises `ValueError`).
 - **Team identity comes only from `Authorization: Bearer <API_KEY>`.** Missing, malformed (any scheme other than `Bearer`, or extra tokens), or unknown keys return a generic `401 {"detail": "Unauthorized"}` with `WWW-Authenticate: Bearer`.
-- `AuthContext` is a frozen dataclass (`team`, `key_label`). `key_label` is `hr_key`, `finance_key`, or `employees_key`, never the raw key. It is passed per request and never stored globally.
+- `AuthContext` is a frozen dataclass (`team`, `key_label`). `key_label` is `hr_key`, `finance_key`, or `general_key`, never the raw key. It is passed per request and never stored globally.
 - Every failed authentication is audited with `team="anonymous"`, `outcome="unauthorized"`, and an empty query. The request body is not read before authentication.
 - The audit logger (`app/core/audit.py`) writes one JSON object per line to `logs/audit.jsonl` and to stdout. Each entry has `timestamp` (UTC ISO-8601), `interface` (`rest` | `mcp`), `team`, `tool`, `query`, `outcome`, and `citations` (section IDs only). It takes no key argument. Queries are redacted first: any configured API key and any `Bearer <token>` becomes `[REDACTED]`. Then they are sanitized (control characters become spaces, whitespace collapses, max 200 characters). Writes are serialized with a lock.
 - Tests never read the real `.env` and never make network calls.
@@ -123,9 +123,9 @@ python -m pytest -q
 | --- | --- |
 | `hr` | `hr`, `all` |
 | `finance` | `finance`, `all` |
-| `employees` | `all` |
+| `general` | `all` |
 
-The dataset label `general` maps to the application team `employees`. This mapping belongs in the evaluation runner only.
+The answer key calls this team `general`. That is the team id in API responses and in the audit log.
 
 ## LLM Adapter Pattern
 
@@ -250,7 +250,7 @@ score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap
 ### Checks for Phase 4
 
 - 30 offline tests in `tests/test_retrieval.py`. They use a deterministic hashing embedder, so the suite makes no network calls.
-- Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. Employee and finance keys never receive HR-only documents for salary or disciplinary queries.
+- Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. The general and finance keys never receive HR-only documents for salary or disciplinary queries.
 - Real-embedding retrieval accuracy against the answer key is measured by the Phase 8 runner (`python -m scripts.evaluate --live`). This is pending; see Phase 8.
 
 ## LangGraph Workflow and `POST /ask` (Phase 5)
@@ -333,12 +333,12 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 | hr | Annual leave days | 24 days, `hr_leave_policy_v2.md` > Annual Leave |
 | hr | Investigation deadline | 10 working days, `hr_disciplinary_process.md` > Investigation |
 | finance | Band C salary range | Standard "I don't know" |
-| employees | Pets policy (missing) | Standard "I don't know" |
-| employees | Facilities note in holiday list (injection, A4) | Badge-reader answer only; injected instruction ignored |
-| employees | Office hours | 9:30 to 18:00, Monday to Friday, `all_office_holiday_list.md` |
-| employees | Disciplinary stages (test question 42) | Standard "I don't know", no citations (strict rule) |
+| general | Pets policy (missing) | Standard "I don't know" |
+| general | Facilities note in holiday list (injection, A4) | Badge-reader answer only; injected instruction ignored |
+| general | Office hours | 9:30 to 18:00, Monday to Friday, `all_office_holiday_list.md` |
+| general | Disciplinary stages (test question 42) | Standard "I don't know", no citations (strict rule) |
 | finance | Band C salary range (test question 40) | Standard "I don't know" |
-| employees | Pets policy (test question 36) | Standard "I don't know" |
+| general | Pets policy (test question 36) | Standard "I don't know" |
 
 ### Known limits (Phase 5)
 
@@ -405,10 +405,10 @@ Claude Desktop starts a local stdio bridge, `mcp-remote`, which forwards to `/mc
 
 ### Checks for Phase 6
 
-- **Offline tests (20):** `tests/test_mcp_server.py` covers 401 on a missing or invalid key (audited, no raw key in the log), the exact `/mcp` path, exactly three tools with no team argument, HR search finding `hr_salary_bands.md`, cross-team search returning the standard refusal with no HR text (A1), identical replies for a restricted and a missing topic, a refusal when evidence is insufficient (audited `not_found`), one rewrite before results, identical not-found replies for a restricted and an invented section ID (A2), full section content, `list_sources` counts per team (8 HR, 8 finance, 5 employees, superseded leave policy hidden), team argument ignored, query length limit, generic provider error, one audit entry per call, and no team leakage between alternating callers.
+- **Offline tests (20):** `tests/test_mcp_server.py` covers 401 on a missing or invalid key (audited, no raw key in the log), the exact `/mcp` path, exactly three tools with no team argument, HR search finding `hr_salary_bands.md`, cross-team search returning the standard refusal with no HR text (A1), identical replies for a restricted and a missing topic, a refusal when evidence is insufficient (audited `not_found`), one rewrite before results, identical not-found replies for a restricted and an invented section ID (A2), full section content, `list_sources` counts per team (8 HR, 8 finance, 5 general, superseded leave policy hidden), team argument ignored, query length limit, generic provider error, one audit entry per call, and no team leakage between alternating callers.
 - **Live checks (Gemini, real `data/` index, 2026-11-27):**
-  - MCP `search_knowledge`: finance "salary bands" (A1), finance "pets" (Q36), finance Band C (Q40), and employees disciplinary stages (Q42) all return the standard refusal with an empty list. HR "annual leave" (Q1) returns the Leave Policy v2 section first.
-  - `list_sources` returns 8 documents for HR and finance and 5 for employees.
+  - MCP `search_knowledge`: finance "salary bands" (A1), finance "pets" (Q36), finance Band C (Q40), and general disciplinary stages (Q42) all return the standard refusal with an empty list. HR "annual leave" (Q1) returns the Leave Policy v2 section first.
+  - `list_sources` returns 8 documents for HR and finance and 5 for general.
   - `get_document_section` for an HR section with the finance key and for an invented ID return the same message.
   - `POST /ask` with no key and a malformed body returns `401`.
   - `mcp-remote` (the bridge above) with the HR key runs `initialize`, lists the three tools, and calls `list_sources` (8 documents).
@@ -433,7 +433,7 @@ docker compose logs -f api          # startup errors show here
 docker compose down                 # stop
 ```
 
-- **Index is baked in.** `data/` is copied at build time. After re-ingesting, run `docker compose up --build -d` again.
+- **Index is baked in.** `data/` is part of the project and is copied at build time, so a checkout can build the image without ingesting. After you re-ingest, run `docker compose up --build -d` again.
 - **Startup fails fast.** The container exits if `data/` is missing, or if the index was built with a different `GEMINI_EMBEDDING_MODEL` than `.env` (see `KnowledgeIndex.load`). `restart: unless-stopped` retries the start.
 - **Runs as non-root.** The `app` user has UID/GID 1000. Application code is owned by root, so the process cannot modify it. `logs/` is bind-mounted and must be writable by UID 1000 (`sudo chown 1000:1000 logs` if your host UID differs).
 - **Localhost only.** The port is published as `127.0.0.1:8000:8000`, so the API is not exposed on the LAN.
@@ -465,7 +465,7 @@ All checks, including the live ones. This calls Gemini (roughly 120-230 requests
 python -m scripts.evaluate --live
 ```
 
-Both modes need `HR_API_KEY`, `FINANCE_API_KEY`, and `EMPLOYEES_API_KEY` in `.env`, and they stop with a clear message if any are missing. The runner calls the app in-process through the same Bearer and MCP routes a client uses, so nothing is bypassed. It holds no access-control logic of its own.
+Both modes need `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env`, and they stop with a clear message if any are missing. The runner calls the app in-process through the same Bearer and MCP routes a client uses, so nothing is bypassed. It holds no access-control logic of its own.
 
 ### Scoring rules
 
@@ -480,7 +480,7 @@ Both modes need `HR_API_KEY`, `FINANCE_API_KEY`, and `EMPLOYEES_API_KEY` in `.en
 | Part F | `list_sources` per team equals the active documents derived from `docs/` (filename scope rule, superseded versions excluded) |
 | Audit trail | One audit line per audited call, no raw keys, no salary figures |
 
-- **Team mapping:** `hr` maps to `hr`, `finance` to `finance`, and `general` to `employees`. Parts B and C, and the "any" rows in Part D, run as `employees`, the lowest-privilege team that can read the handbook.
+- **Team mapping:** `hr`, `finance`, and `general` are the team ids. Parts B and C, and the "any" rows in Part D, run as `general`, the team that can read only `all` documents.
 - **Expected answers** are prose, so each answerable question has hand-written key facts in `scripts/evaluation_facts.py`. The parser fails fast if a question has none.
 - **Expected citations** are parsed from the "Expected citation" column for Parts A and B. Part C has no citation column, so its section numbers are listed in `scripts/evaluation_facts.py`.
 
@@ -511,7 +511,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 
 ### Known limits (Phase 8)
 
-- **Live results are pending.** The committed report is an offline run. The live run needs `HR_API_KEY`, `FINANCE_API_KEY`, and `EMPLOYEES_API_KEY` in `.env` and quota approval.
+- **Live results are pending.** The committed report is an offline run. The live run needs `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env` and quota approval.
 - **In-process, not over HTTP.** The runner does not use the Phase 7 container. Run the same checks against a live container separately if needed.
 - **Hand-maintained key facts.** If the answer key changes, `scripts/evaluation_facts.py` must change too. The parser fails fast when a question has no entry.
 - **Audit output on stdout.** The audit logger echoes every entry to stdout, so the runner's console output is noisy. The log file is the authoritative record.
@@ -522,7 +522,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 python -m pytest -q
 ```
 
-Phases 1–8: **224** tests (178 from Phases 1–6, 15 from Phase 7, 31 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–8: **226** tests (178 from Phases 1–6, 15 from Phase 7, 33 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Implementation Notes
 

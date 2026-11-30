@@ -28,8 +28,8 @@ _PROTOCOL = "2025-06-18"
 
 HR_KEY = "hr-test-key-0001"
 FINANCE_KEY = "finance-test-key-0002"
-EMPLOYEES_KEY = "employees-test-key-0003"
-_ALL_KEYS = (HR_KEY, FINANCE_KEY, EMPLOYEES_KEY)
+GENERAL_KEY = "general-test-key-0003"
+_ALL_KEYS = (HR_KEY, FINANCE_KEY, GENERAL_KEY)
 _ALL_DOCS = {
     "all_code_of_conduct.md",
     "all_it_security_handbook.md",
@@ -65,7 +65,7 @@ def settings(data_dir: Path, tmp_path: Path) -> Settings:
         _env_file=None,
         hr_api_key=SecretStr(HR_KEY),
         finance_api_key=SecretStr(FINANCE_KEY),
-        employees_api_key=SecretStr(EMPLOYEES_KEY),
+        general_api_key=SecretStr(GENERAL_KEY),
         data_dir=data_dir,
         docs_dir=_DOCS_DIR,
         log_dir=tmp_path / "logs",
@@ -181,7 +181,7 @@ def test_restricted_and_missing_topics_get_identical_search_replies(settings: Se
 
 def test_insufficient_evidence_is_refused_and_audited_as_not_found(settings: Settings) -> None:
     with _client(settings, model=ScriptedChatModel(responder=ScriptedAnswers(evidence=[False]))) as client:
-        payload = _call(client, EMPLOYEES_KEY, "search_knowledge", {"query": "What is the CEO's salary?"})
+        payload = _call(client, GENERAL_KEY, "search_knowledge", {"query": "What is the CEO's salary?"})
     assert payload == {"message": STANDARD_REFUSAL_MESSAGE, "results": []}
     entry = _audit_entries(settings)[-1]
     assert entry["tool"] == "search_knowledge"
@@ -227,7 +227,7 @@ def test_authorized_section_returns_full_content(settings: Settings) -> None:
 @pytest.mark.parametrize(
     ("key", "expected"),
     [
-        (EMPLOYEES_KEY, _ALL_DOCS),
+        (GENERAL_KEY, _ALL_DOCS),
         (FINANCE_KEY, _ALL_DOCS | {"finance_expense_policy.md", "finance_budget_approval.md", "finance_audit_checklist.md"}),
         (HR_KEY, _ALL_DOCS | {"hr_salary_bands.md", "hr_disciplinary_process.md", "hr_leave_policy_v2.md"}),
     ],
@@ -248,7 +248,7 @@ def test_team_argument_cannot_widen_access(settings: Settings) -> None:
     """Even if a caller sends a `team` argument, the team comes only from the key."""
     with _client(settings) as client:
         payload = _call(
-            client, EMPLOYEES_KEY, "search_knowledge", {"query": "salary range Band C", "team": "hr"}
+            client, GENERAL_KEY, "search_knowledge", {"query": "salary range Band C", "team": "hr"}
         )
     text = json.dumps(payload)
     assert "90,000 to 130,000" not in text
@@ -295,8 +295,8 @@ def test_teams_do_not_leak_between_alternating_callers(settings: Settings) -> No
     with _client(settings) as client:
         for _ in range(3):
             hr = _call(client, HR_KEY, "list_sources", {})
-            emp = _call(client, EMPLOYEES_KEY, "list_sources", {})
+            emp = _call(client, GENERAL_KEY, "list_sources", {})
             assert "hr_salary_bands.md" in _filenames(hr, "sources")
             assert "hr_salary_bands.md" not in _filenames(emp, "sources")
     teams = [e["team"] for e in _audit_entries(settings) if e["tool"] == "list_sources"]
-    assert teams == ["hr", "employees"] * 3
+    assert teams == ["hr", "general"] * 3

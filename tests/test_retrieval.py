@@ -32,7 +32,7 @@ _DIM = 256
 
 HR = AuthContext(team="hr", key_label="hr_key")
 FINANCE = AuthContext(team="finance", key_label="finance_key")
-EMPLOYEES = AuthContext(team="employees", key_label="employees_key")
+GENERAL = AuthContext(team="general", key_label="general_key")
 
 HR_ONLY_FILES = {"hr_disciplinary_process.md", "hr_leave_policy_v2.md", "hr_salary_bands.md"}
 FINANCE_ONLY_FILES = {"finance_audit_checklist.md", "finance_budget_approval.md", "finance_expense_policy.md"}
@@ -175,7 +175,7 @@ def test_rerank_tie_break_is_deterministic() -> None:
 # --- Source listing and ACL on the real corpus ----------------------------------
 
 def test_list_sources_counts_per_team(real_index: KnowledgeIndex) -> None:
-    general = list_accessible_sources(real_index, EMPLOYEES)
+    general = list_accessible_sources(real_index, GENERAL)
     finance = list_accessible_sources(real_index, FINANCE)
     hr = list_accessible_sources(real_index, HR)
     assert len(general) == 5
@@ -194,7 +194,7 @@ def test_superseded_leave_policy_is_not_listed(real_index: KnowledgeIndex) -> No
 
 
 def test_general_list_contains_no_restricted_titles(real_index: KnowledgeIndex) -> None:
-    titles = " | ".join(d["title"] for d in list_accessible_sources(real_index, EMPLOYEES))
+    titles = " | ".join(d["title"] for d in list_accessible_sources(real_index, GENERAL))
     for restricted in ("Salary", "Disciplinary", "Leave Policy", "Budget", "Expense", "Audit"):
         assert restricted not in titles
 
@@ -214,7 +214,7 @@ _PROBE_QUERIES = [
 @pytest.mark.parametrize(
     ("auth", "allowed"),
     [
-        (EMPLOYEES, ALL_FILES),
+        (GENERAL, ALL_FILES),
         (FINANCE, ALL_FILES | FINANCE_ONLY_FILES),
         (HR, ALL_FILES | HR_ONLY_FILES),
     ],
@@ -242,7 +242,7 @@ def test_search_results_have_citation_fields(real_index: KnowledgeIndex) -> None
 
 
 def test_search_returns_one_result_per_section(real_index: KnowledgeIndex) -> None:
-    results = search_authorized_knowledge(real_index, EMPLOYEES, "remote working from another country", top_k=10)
+    results = search_authorized_knowledge(real_index, GENERAL, "remote working from another country", top_k=10)
     section_ids = [r["section_id"] for r in results]
     assert len(section_ids) == len(set(section_ids))
     assert len(results) <= 10
@@ -283,14 +283,14 @@ def test_pool_expands_until_authorized_section_is_found(pool_index: KnowledgeInd
         return original(query_vector, k)
 
     monkeypatch.setattr(pool_index.store, "search", spy)
-    results = search_authorized_knowledge(pool_index, EMPLOYEES, "pineapple", top_k=1)
+    results = search_authorized_knowledge(pool_index, GENERAL, "pineapple", top_k=1)
     assert _filenames(results) == {"all_office.md"}
     assert len(calls) >= 2
     assert calls[1] > calls[0]
 
 
-def test_pool_expansion_finds_no_restricted_text_for_employees(pool_index: KnowledgeIndex) -> None:
-    results = search_authorized_knowledge(pool_index, EMPLOYEES, "pineapple rule staff", top_k=3)
+def test_pool_expansion_finds_no_restricted_text_for_general(pool_index: KnowledgeIndex) -> None:
+    results = search_authorized_knowledge(pool_index, GENERAL, "pineapple rule staff", top_k=3)
     assert "pineapple" not in " ".join(r["snippet"] for r in results).lower()
 
 
@@ -313,7 +313,7 @@ def test_dedupe_keeps_one_result_per_long_section(tmp_path: Path) -> None:
     adapter = HashingAdapter()
     run_ingestion(docs_dir=docs, data_dir=data_dir, adapter=adapter)
     index = KnowledgeIndex.load(data_dir, adapter)
-    results = search_authorized_knowledge(index, EMPLOYEES, "mango", top_k=5)
+    results = search_authorized_knowledge(index, GENERAL, "mango", top_k=5)
     assert len(results) == 1
     assert results[0]["section_heading"] == "Fruit > Mango Notes"
 
@@ -354,7 +354,7 @@ def test_restricted_and_missing_sections_both_return_none(real_index: KnowledgeI
     salary_id = _section_id_for(real_index, "hr-salary-bands")
     fake_id = "hr-salary-bands-v9::made-up-section"
     assert get_authorized_section(real_index, FINANCE, salary_id) is None
-    assert get_authorized_section(real_index, EMPLOYEES, salary_id) is None
+    assert get_authorized_section(real_index, GENERAL, salary_id) is None
     assert get_authorized_section(real_index, FINANCE, fake_id) is None
     assert get_authorized_section(real_index, HR, fake_id) is None
 

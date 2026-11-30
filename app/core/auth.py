@@ -16,7 +16,7 @@ from app.core.constants import (
     INTERFACE_REST,
     OUTCOME_UNAUTHORIZED,
     TEAM_ANONYMOUS,
-    TEAM_EMPLOYEES,
+    TEAM_GENERAL,
     TEAM_FINANCE,
     TEAM_HR,
 )
@@ -25,7 +25,7 @@ from app.core.constants import (
 KEY_LABELS: dict[str, str] = {
     TEAM_HR: "hr_key",
     TEAM_FINANCE: "finance_key",
-    TEAM_EMPLOYEES: "employees_key",
+    TEAM_GENERAL: "general_key",
 }
 
 _BEARER_SCHEME = "bearer"
@@ -36,7 +36,7 @@ class AuthContext:
     """Immutable identity of the caller for a single request.
 
     Attributes:
-        team: Team identifier (`hr`, `finance`, or `employees`).
+        team: Team identifier (`hr`, `finance`, or `general`).
         key_label: Safe label for the key that matched. Never the raw API key.
     """
 
