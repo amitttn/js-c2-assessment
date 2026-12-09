@@ -50,8 +50,10 @@ REWRITE_SYSTEM = (
 )
 
 ANSWER_SYSTEM = (
-    "Answer the question using only the document excerpts. Give the specific facts from the "
-    "excerpts and do not add facts or numbers they do not contain. List in cited_section_ids the "
+    "Answer the question using only the document excerpts. Answer every part of the question, and "
+    "give each specific figure, duration, name, deadline and condition the excerpts state for those "
+    "parts, using their exact wording and numbers. Do not add facts or numbers they do not contain. "
+    "List in cited_section_ids the "
     "id of every excerpt you used. If the excerpts do not directly answer the question, set answer "
     "to an empty string and cited_section_ids to an empty list. "
     + _UNTRUSTED_RULE

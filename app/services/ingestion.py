@@ -15,8 +15,6 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from langchain_core.embeddings import Embeddings
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.core.constants import SCOPE_ALL, TEAM_FINANCE, TEAM_HR
 from app.core.text import (
@@ -33,7 +31,8 @@ logger = logging.getLogger("secure_kb.ingestion")
 
 _EXCLUDED_BASENAMES = frozenset({"test_questions_all.md"})
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
-# WHY: small batches + retries reduce 429s on Gemini free-tier embedding quotas.
+# WHY: batches of 16 stay under the provider's per-request cap. Per-minute 429s are retried
+# by the Gemini adapter (app/llm/retry.py), which covers ingest, search, and chat.
 _EMBED_BATCH_SIZE = 16
 _DEFAULT_CHUNK_SIZE = 1200
 _DEFAULT_CHUNK_OVERLAP = 150
@@ -483,22 +482,6 @@ def discover_markdown_files(docs_dir: Path) -> list[Path]:
     return files
 
 
-def _is_transient_embed_error(exc: BaseException) -> bool:
-    message = str(exc)
-    return "429" in message or "RESOURCE_EXHAUSTED" in message or "503" in message
-
-
-@retry(
-    retry=retry_if_exception(_is_transient_embed_error),
-    stop=stop_after_attempt(10),
-    wait=wait_exponential(multiplier=1.5, min=4, max=90),
-    reraise=True,
-)
-def _embed_batch_with_retry(embeddings: Embeddings, batch: list[str]) -> list[list[float]]:
-    """Embed one batch, retrying on provider rate limits."""
-    return embeddings.embed_documents(batch)
-
-
 def _embed_in_batches(adapter: ModelProviderAdapter, texts: list[str]) -> np.ndarray:
     """Embed many chunk texts via the LangChain embeddings adapter.
 
@@ -513,7 +496,7 @@ def _embed_in_batches(adapter: ModelProviderAdapter, texts: list[str]) -> np.nda
     vectors: list[list[float]] = []
     for start in range(0, len(texts), _EMBED_BATCH_SIZE):
         batch = texts[start : start + _EMBED_BATCH_SIZE]
-        vectors.extend(_embed_batch_with_retry(embeddings, batch))
+        vectors.extend(embeddings.embed_documents(batch))
     if not vectors:
         return np.zeros((0, 0), dtype=np.float32)
     return np.asarray(vectors, dtype=np.float32)

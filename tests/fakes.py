@@ -121,12 +121,15 @@ class ScriptedAnswers:
         rewrite: str = "rewritten query",
         answer: str = "The answer.",
         cited: Callable[[list[str]], list[str]] | None = None,
+        judge_correct: bool = True,
     ) -> None:
         self.route = route
         self._evidence = list(evidence)
         self.rewrite = rewrite
         self.answer = answer
         self.cited = cited
+        self.judge_correct = judge_correct
+        self.judge_prompts: list[str] = []
 
     def __call__(self, schema: type[BaseModel], prompt: str) -> BaseModel:
         if schema is RouteDecision:
@@ -140,4 +143,7 @@ class ScriptedAnswers:
             ids = excerpt_ids(prompt)
             cited_ids = self.cited(ids) if self.cited else ids[:1]
             return GeneratedAnswer(answer=self.answer, cited_section_ids=cited_ids)
+        if schema.__name__ == "JudgeVerdict":
+            self.judge_prompts.append(prompt)
+            return schema(correct=self.judge_correct, reason="scripted verdict")
         raise AssertionError(f"unexpected schema {schema.__name__}")

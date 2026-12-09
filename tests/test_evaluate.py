@@ -18,13 +18,11 @@ from scripts.evaluate import (
     check_bank_coverage,
     citation_matches,
     citations_satisfied,
-    facts_satisfied,
     is_standard_refusal,
     parse_citation,
     render_report,
     run_evaluation,
 )
-from scripts.evaluation_facts import KEY_FACTS
 from tests.fakes import HashingAdapter, ScriptedAnswers, ScriptedChatModel
 
 # WHY: the same dummy keys as tests/conftest.py. Used only to check that reports never print them.
@@ -129,34 +127,7 @@ def test_citations_satisfied_requires_every_group() -> None:
     assert citations_satisfied(groups, both)
 
 
-# --- Facts and refusals ------------------------------------------------------------------------
-
-
-def test_numeric_facts_use_digit_boundaries() -> None:
-    """The fact "6" must not be satisfied by "16" or "60"."""
-    assert not facts_satisfied("There are 16 sessions.", (("6",),))
-    assert not facts_satisfied("The allowance is 60 USD.", (("6",),))
-    assert facts_satisfied("There are 6 sessions.", (("6",),))
-
-
-def test_fact_checks_reject_nearby_wrong_answers() -> None:
-    """Bare numbers that also appear in a different rule do not count as the right answer."""
-    assert facts_satisfied("Full-time employees receive 24 days of paid annual leave.", KEY_FACTS[1])
-    assert not facts_satisfied("Employees receive 20 days.", KEY_FACTS[1])
-    assert not facts_satisfied("Report a lost laptop within 24 hours.", KEY_FACTS[1])
-    assert facts_satisfied("The company observes 12 paid holidays in 2026.", KEY_FACTS[14])
-    assert not facts_satisfied("Repay the amount if you leave within 12 months.", KEY_FACTS[14])
-    assert facts_satisfied(
-        "A written post-incident review must be completed within 5 working days.",
-        KEY_FACTS[31],
-    )
-    assert not facts_satisfied("Return all equipment within 5 working days of your last day.", KEY_FACTS[31])
-
-
-def test_facts_are_case_insensitive_and_need_every_fact() -> None:
-    answer = "Department Head approval, with 3 written quotes."
-    assert facts_satisfied(answer, (("department head",), ("3 written",)))
-    assert not facts_satisfied(answer, (("department head",), ("5000",)))
+# --- Refusals ----------------------------------------------------------------------------------
 
 
 def test_refusal_must_be_exact_and_uncited() -> None:
@@ -202,6 +173,23 @@ def test_live_run_with_fakes_exercises_every_check(bank, eval_settings) -> None:
     assert run.audit is not None and run.audit.passed, run.audit.detail
     # Part B and C questions (21 of them) are run in both chunking modes.
     assert run.part_g is not None and len(run.part_g) == 2 * 21
+
+
+def test_live_judge_scores_each_answer_against_the_expected_answer(bank, eval_settings) -> None:
+    """The judge runs once per answerable question, sees the answer key's expected answer, and sets the score."""
+    scripted = ScriptedAnswers(evidence=[False], judge_correct=False)
+    run = run_evaluation(
+        settings=eval_settings,
+        adapter=HashingAdapter(chat_model=ScriptedChatModel(responder=scripted)),
+        bank=bank,
+        include_llm_checks=True,
+    )
+
+    assert len(scripted.judge_prompts) == 35
+    assert all(a.judge_ok is False for a in run.answers)
+    assert bank.answerable[0].expected_answer in scripted.judge_prompts[0]
+    report = render_report(run)
+    assert "Answer accuracy (Q1-35, LLM judge) | 0/35 (0.0%)" in report
 
 
 def test_report_never_contains_api_keys(bank, eval_settings) -> None:

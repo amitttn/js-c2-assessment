@@ -10,6 +10,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmb
 
 from app.core.config import Settings
 from app.llm.base import ModelProviderAdapter
+from app.llm.retry import RetryingChatModel, RetryingEmbeddings
 
 
 class GeminiAdapter(ModelProviderAdapter):
@@ -40,14 +41,23 @@ class GeminiAdapter(ModelProviderAdapter):
         """Return a deterministic (temperature 0) Gemini chat model.
 
         Returns:
-            A `ChatGoogleGenerativeAI` instance.
+            A `BaseChatModel` that retries per-minute rate limits.
         """
-        return ChatGoogleGenerativeAI(model=self.chat_model_name, api_key=self._api_key, temperature=0)
+        # WHY: max_retries=1 turns off the client's 1s/2s/4s retry. RetryingChatModel waits
+        # for the server's "retry in Ns" hint, or for the per-minute window to pass.
+        chat = ChatGoogleGenerativeAI(
+            model=self.chat_model_name,
+            api_key=self._api_key,
+            temperature=0,
+            max_retries=1,
+        )
+        return RetryingChatModel(inner=chat)
 
     def get_embeddings(self) -> Embeddings:
         """Return the Gemini embedding model.
 
         Returns:
-            A `GoogleGenerativeAIEmbeddings` instance.
+            Embeddings that retry per-minute rate limits.
         """
-        return GoogleGenerativeAIEmbeddings(model=self.embedding_model_name, api_key=self._api_key)
+        embeddings = GoogleGenerativeAIEmbeddings(model=self.embedding_model_name, api_key=self._api_key)
+        return RetryingEmbeddings(embeddings)

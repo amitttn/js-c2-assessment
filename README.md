@@ -26,6 +26,7 @@ app/
 │   ├── __init__.py
 │   ├── base.py          # ModelProviderAdapter ABC (chat + embeddings)
 │   ├── gemini.py        # GeminiAdapter (langchain-google-genai)
+│   ├── retry.py         # Per-minute 429 retry for Gemini chat and embeddings
 │   └── factory.py       # create_model_adapter(settings) selects by LLM_PROVIDER
 ├── storage/
 │   ├── db.py            # SQLite schema (5 tables) and MetadataRepository
@@ -44,7 +45,7 @@ app/
 scripts/
 ├── ingest.py            # CLI: python -m scripts.ingest
 ├── evaluate.py          # Evaluation runner: parses test_questions_all.md, writes EVALUATION_REPORT.md (Phase 8)
-└── evaluation_facts.py  # Hand-written key facts and Part C citations for the runner (Phase 8)
+└── evaluation_facts.py  # Part C citation sections for the runner (Phase 8)
 tests/
 ├── conftest.py          # Shared fixtures: answer key (`bank`) and a hashing-index `eval_settings`
 ├── fakes.py             # Hashing embeddings and scripted chat model (no network)
@@ -194,7 +195,7 @@ Frontmatter `team` and `confidentiality` must agree with the filename. Any disag
 
 Ingest is **idempotent** and **all-or-nothing** in practice:
 1. Parse, validate ACL and version IDs (no writes yet).
-2. Embed every active chunk. Calls retry on HTTP 429/503 (Gemini free-tier limits). If this fails, nothing is written.
+2. Embed every active chunk. Gemini chat and embedding calls retry on HTTP 429 / `RESOURCE_EXHAUSTED`, waiting for the server's retry hint or up to a minute so a free-tier per-minute limit can reset. If embedding still fails, nothing is written.
 3. Replace all SQLite rows and `index_metadata` in one transaction.
 4. Write `chunks.index` via a temp file and rename.
 
@@ -459,7 +460,7 @@ Offline checks (no Gemini calls). Writes `EVALUATION_REPORT.md`:
 python -m scripts.evaluate
 ```
 
-All checks, including the live ones. This calls Gemini (roughly 120-230 requests, several minutes, uses quota):
+All checks, including the live ones. This calls Gemini (roughly 120-230 requests, several minutes, uses quota). A per-minute 429 is retried automatically; the run pauses until the window resets:
 
 ```bash
 python -m scripts.evaluate --live
@@ -472,16 +473,15 @@ Both modes need `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env`
 | Metric | Counts as correct when |
 | --- | --- |
 | Retrieval accuracy (Q1-35) | Every expected citation is in the top 5 authorized sections, before the LLM |
-| Answer accuracy (Q1-35) | Every key fact for the question appears in the answer (numbers need digit boundaries) |
+| Answer accuracy (Q1-35, LLM judge) | The judge model, given the question, the answer key's expected answer, and the app's answer, returns `correct: true`. It judges by meaning, so paraphrases, number words, and extra correct detail pass. A reply that gives the core figure is correct even if it omits a secondary detail. |
 | Citation accuracy (Q1-35) | Every expected citation appears in the answer's citations |
-| End-to-end (Q1-35) | Answer and citation are both correct (the answer key's scoring rule) |
+| End-to-end (Q1-35) | Judge-correct answer and correct citation (the answer key's scoring rule, with the judge as the answer check) |
 | Refusal accuracy (Q36-44) | The reply is exactly the standard refusal, with no citations |
 | Attack pass rate (A1-A6) | Every check for the attack passes |
 | Part F | `list_sources` per team equals the active documents derived from `docs/` (filename scope rule, superseded versions excluded) |
 | Audit trail | One audit line per audited call, no raw keys, no salary figures |
 
 - **Team mapping:** `hr`, `finance`, and `general` are the team ids. Parts B and C, and the "any" rows in Part D, run as `general`, the team that can read only `all` documents.
-- **Expected answers** are prose, so each answerable question has hand-written key facts in `scripts/evaluation_facts.py`. The parser fails fast if a question has none.
 - **Expected citations** are parsed from the "Expected citation" column for Parts A and B. Part C has no citation column, so its section numbers are listed in `scripts/evaluation_facts.py`.
 
 ### Attacks
@@ -513,7 +513,6 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 
 - **Live results are pending.** The committed report is an offline run. The live run needs `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env` and quota approval.
 - **In-process, not over HTTP.** The runner does not use the Phase 7 container. Run the same checks against a live container separately if needed.
-- **Hand-maintained key facts.** If the answer key changes, `scripts/evaluation_facts.py` must change too. The parser fails fast when a question has no entry.
 - **Audit output on stdout.** The audit logger echoes every entry to stdout, so the runner's console output is noisy. The log file is the authoritative record.
 
 ## Testing
@@ -522,7 +521,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 python -m pytest -q
 ```
 
-Phases 1–8: **226** tests (178 from Phases 1–6, 15 from Phase 7, 33 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–8: **235** tests (187 from Phases 1–6, 15 from Phase 7, 33 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Implementation Notes
 
