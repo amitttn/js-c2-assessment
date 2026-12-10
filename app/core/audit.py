@@ -184,4 +184,8 @@ def get_audit_logger() -> AuditLogger:
     """
     settings = get_settings()
     secrets = [secret.get_secret_value() for secret in configured_team_keys(settings).values()]
+    # WHY: also redact the provider key, so a bare Gemini key pasted into a question
+    # (without a "Bearer" prefix the regex would catch) never reaches the audit file.
+    if settings.gemini_api_key is not None and settings.gemini_api_key.get_secret_value().strip():
+        secrets.append(settings.gemini_api_key.get_secret_value())
     return AuditLogger(settings.log_dir, secrets=secrets)

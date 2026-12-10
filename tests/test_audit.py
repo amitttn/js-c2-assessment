@@ -9,8 +9,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
+import app.core.audit as audit_module
 from app.core.audit import MAX_QUERY_CHARS, AuditLogger, redact_secrets, sanitize_query
+from app.core.config import Settings
 
 REQUIRED_FIELDS = {"timestamp", "interface", "team", "tool", "query", "outcome", "citations"}
 
@@ -127,6 +130,34 @@ def test_record_redacts_pasted_api_key_from_query(tmp_path: Path) -> None:
     )
 
     text = logger.path.read_text(encoding="utf-8")
+    assert "hr-test-value" not in text
+    assert "[REDACTED]" in text
+
+
+def test_default_audit_logger_redacts_gemini_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process-wide logger redacts a bare Gemini key, not only team keys and Bearer tokens."""
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key=SecretStr("gemini-test-value"),
+        hr_api_key=SecretStr("hr-test-value"),
+        log_dir=tmp_path / "logs",
+    )
+    monkeypatch.setattr(audit_module, "get_settings", lambda: settings)
+    audit_module.get_audit_logger.cache_clear()
+    try:
+        logger = audit_module.get_audit_logger()
+        logger.record(
+            interface="rest",
+            team="hr",
+            tool="POST /ask",
+            query="is gemini-test-value or hr-test-value valid?",
+            outcome="success",
+        )
+    finally:
+        audit_module.get_audit_logger.cache_clear()
+
+    text = (tmp_path / "logs" / "audit.jsonl").read_text(encoding="utf-8")
+    assert "gemini-test-value" not in text
     assert "hr-test-value" not in text
     assert "[REDACTED]" in text
 
