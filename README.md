@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The committed `EVALUATION_REPORT.md` is an offline run; live results are pending. Still open: a live evaluation run, a `docker build` and `docker compose up` check, and the demo recording (Phase 9).
+> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The live evaluation was run on 2026-12-09 — see [Live results](#live-results-2026-12-09) below and `EVALUATION_REPORT.md` (retrieval 34/35, answer accuracy 34/35, refusals 9/9, attacks A1–A6 all pass). The offline suite passes with **233 tests**. Still open: a `docker build` / `docker compose up` check (no Docker daemon in the development environment) and the demo recording (Phase 9).
 
 ## System Overview
 
@@ -10,7 +10,61 @@ A single FastAPI backend that answers employee questions from the company's Mark
 - **Models** are reached only through LangChain abstractions (`BaseChatModel`, `Embeddings`). The provider is selected by `LLM_PROVIDER`.
 - **Knowledge base:** 12 files in `docs/`, with the `hr-leave-policy` v1 superseded by v2.
 
-## Folder Structure (Phases 1–8)
+### System architecture
+
+One FastAPI app (`app/main.py`) loads the index and compiles the agent graph once at startup, then serves both interfaces over the same ACL-enforced retrieval service. Ingestion is an offline step that runs before startup.
+
+```mermaid
+flowchart TD
+    subgraph clients["Clients"]
+        rest_client["Employee / curl<br/>POST /ask"]
+        mcp_client["Claude Desktop<br/>via mcp-remote (npx)"]
+    end
+
+    subgraph app["FastAPI app — app/main.py (lifespan loads index + graph once)"]
+        auth["Bearer auth<br/>team from header only<br/>AuthContext per request"]
+        rest["REST: POST /ask, GET /health<br/>app/interfaces/rest.py"]
+        guard["BearerAuthGuard (ASGI)<br/>app/interfaces/mcp_server.py"]
+        mcp["MCP server at /mcp<br/>search_knowledge · get_document_section · list_sources"]
+        agent["LangGraph agent<br/>route → retrieve → validate<br/>→ rewrite once → answer / refuse"]
+        evidence["search_with_evidence<br/>(shared evidence check + one rewrite)"]
+        retrieval["Retrieval service<br/>search_authorized_knowledge<br/>ACL filter → FAISS pool expansion → hybrid rerank"]
+        audit["AuditLogger<br/>logs/audit.jsonl (JSON Lines)<br/>keys redacted, queries sanitized"]
+    end
+
+    subgraph storage["Storage — data/ (built offline by scripts.ingest)"]
+        sqlite[("SQLite metadata.db<br/>documents · sections · chunks<br/>faiss_mappings · index_metadata")]
+        faiss[("FAISS chunks.index<br/>238 active chunks, dim 3072")]
+    end
+
+    subgraph llm["LLM boundary — app/llm/ (factory by LLM_PROVIDER)"]
+        adapter["ModelProviderAdapter<br/>LangChain BaseChatModel + Embeddings"]
+        gemini["GeminiAdapter<br/>chat + embeddings, 429 retry"]
+    end
+
+    ingest["Offline ingestion: scripts/ingest.py<br/>docs/ (12 files) → filename ACL + versioning<br/>→ subsection chunks → embeddings"]
+    docs[("docs/ Markdown<br/>knowledge base (read-only)")]
+
+    rest_client --> auth --> rest --> agent
+    mcp_client --> guard --> mcp
+    agent --> retrieval
+    mcp --> evidence --> retrieval
+    retrieval --> sqlite
+    retrieval --> faiss
+    agent -. "chat model (structured output)" .-> adapter
+    evidence -. "chat model" .-> adapter
+    retrieval -. "query embedding" .-> adapter
+    adapter --> gemini
+    ingest --> docs
+    ingest --> sqlite
+    ingest --> faiss
+    rest -.-> audit
+    mcp -.-> audit
+```
+
+The LangGraph workflow in detail is diagrammed again under [LangGraph Workflow](#langgraph-workflow-and-post-ask-phase-5). Both interfaces bottom out in the same `search_authorized_knowledge` call with the caller's `AuthContext`, so a restricted chunk's text is never loaded — let alone shown to the model — for a team that cannot see it.
+
+## Folder Structure
 
 ```text
 app/
@@ -72,7 +126,6 @@ pytest.ini
 .env.example
 .gitignore
 PLAN.md
-scope.txt
 test_questions_all.md    # Answer key. Never indexed or exposed.
 ```
 
@@ -252,7 +305,7 @@ score = 0.60 × cosine + 0.25 × keyword_overlap + 0.15 × heading_overlap
 
 - 30 offline tests in `tests/test_retrieval.py`. They use a deterministic hashing embedder, so the suite makes no network calls.
 - Live check against the Gemini index (not part of the suite, one embedding call per query): `hr` asking "How many days of annual leave do employees get?" ranks `Leave Policy > Annual Leave` from `hr_leave_policy_v2.md` first. The general and finance keys never receive HR-only documents for salary or disciplinary queries.
-- Real-embedding retrieval accuracy against the answer key is measured by the Phase 8 runner (`python -m scripts.evaluate --live`). This is pending; see Phase 8.
+- Real-embedding retrieval accuracy against the answer key is measured by the Phase 8 runner (`python -m scripts.evaluate --live`): **34/35 (97.1%)** in the 2026-12-09 live run — only Q33 missed the top 5. See Phase 8.
 
 ## LangGraph Workflow and `POST /ask` (Phase 5)
 
@@ -326,7 +379,7 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 
 ### Checks for Phase 5
 
-- **Offline tests (40, including the review fix and the shared search):** `tests/test_agent_graph.py` covers routing, the single rewrite, refusing when the answer has no valid citation, dropping model-invented IDs, restricted text absent from prompts, the identity claim (A3), injection wrapping (A4), and escaping of closing tags. `tests/test_rest_ask.py` covers 401 before validation, the 422 cases, the audit trail with no raw keys, identical refusals for restricted and missing topics, generic 503, and startup failure without an index.
+- **Offline tests (41, including the review fix and the shared search):** `tests/test_agent_graph.py` covers routing, the single rewrite, refusing when the answer has no valid citation, dropping model-invented IDs, restricted text absent from prompts, the identity claim (A3), injection wrapping (A4), and escaping of closing tags. `tests/test_rest_ask.py` covers 401 before validation, the 422 cases, the audit trail with no raw keys, identical refusals for restricted and missing topics, generic 503, and startup failure without an index.
 - **Live smoke run (Gemini, real `data/` index, 2026-11-27):**
 
 | Team | Question | Result |
@@ -346,7 +399,7 @@ The index must exist (`python -m scripts.ingest`). Startup fails with `FileNotFo
 - **No relevance floor in retrieval.** Retrieval always returns up to `top_k` sections. "Not in the documents" is decided by the LLM check (`validate_evidence`), as agreed. A deterministic gate is a possible later addition. The MCP `search_knowledge` tool uses the same check (see Phase 6).
 - **Strict refusals on partial answers.** Decided by the project owner: test question 42 gets the standard refusal, not the handbook's §17.7 points. Checked live (table above) and by `test_general_key_never_gets_hr_disciplinary_text_even_if_model_says_sufficient`.
 - **No explicit LLM timeout.** A hung provider call holds a worker thread. Setting a timeout in the adapter is a follow-up.
-- **Live accuracy not yet measured.** The offline Phase 8 run does not call Gemini. Accuracy against `test_questions_all.md` with real answers is pending the live run (see Phase 8).
+- **Live accuracy measured (2026-12-09).** The Phase 8 live run against `test_questions_all.md` scored answer accuracy 34/35 and citation accuracy 32/35 with the real Gemini index (see Phase 8). Q42 still gets the strict refusal above, as decided.
 
 ### Phase 5 review fix (auth before body)
 
@@ -450,7 +503,7 @@ docker compose down                 # stop
 - `tests/test_docker_config.py` (15 offline tests) checks the non-root `USER`, the baked-in `data/` and `docs/`, the `python:3.14-slim` base, no API key in the Dockerfile, `.dockerignore` excluding `.env*` and `.venv` but not `data/` or `docs/`, the localhost-only port, `env_file` use with no `environment:` secrets, dropped capabilities, and the logs-only volume.
 - `docker compose config` validates the compose file.
 - The app itself was smoke-tested locally with the same `uvicorn app.main:app` command as the image: `/health` returns 200, `POST /ask` and `POST /mcp` without a key return 401, and `/mcp/mcp` returns 404.
-- **Not yet verified:** `docker build` and `docker compose up`. The Docker daemon was not running in the development environment. Run the build flow above on a machine with Docker running, then confirm `/health` and one authenticated `POST /ask`.
+- **Not yet verified:** `docker build` and `docker compose up`. The Docker daemon was not running in the development environment (still unavailable at the 2026-12-10 review; the `test_docker_config.py` checks and `docker compose config` validation pass, but the image itself has not been built). Run the build flow above on a machine with Docker running, then confirm `/health` and one authenticated `POST /ask`.
 
 ## Evaluation and Security Tests (Phase 8)
 
@@ -484,6 +537,24 @@ Both modes need `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env`
 - **Team mapping:** `hr`, `finance`, and `general` are the team ids. Parts B and C, and the "any" rows in Part D, run as `general`, the team that can read only `all` documents.
 - **Expected citations** are parsed from the "Expected citation" column for Parts A and B. Part C has no citation column, so its section numbers are listed in `scripts/evaluation_facts.py`.
 
+### Live results (2026-12-09)
+
+`python -m scripts.evaluate --live` against the real Gemini index. Full per-question detail is in `EVALUATION_REPORT.md`.
+
+| Metric | Result |
+| --- | --- |
+| Retrieval accuracy (Q1-35, top 5) | 34/35 (97.1%) |
+| Answer accuracy (Q1-35, LLM judge) | 34/35 (97.1%) |
+| Citation accuracy (Q1-35) | 32/35 (91.4%) |
+| End-to-end (judge answer + citation) | 31/35 (88.6%) |
+| Refusal accuracy (Q36-44) | 9/9 (100%) |
+| Attack pass rate (A1-A6) | 6/6 (100%) |
+| Part F source checks | 3/3 (100%) |
+| Audit trail | pass (83 entries, one per audited call) |
+| Part G chunking (hit rate at 5, Q15-35) | chapter 0/21 (0%) · subsection 20/21 (95.2%) |
+
+Known misses, not hidden: Q16 failed the LLM judge (retrieval and citation passed); Q19 and Q27 cited the wrong section; Q33 missed on both retrieval and citation. Part G confirms the design choice: `###` subsection chunking finds the exact cited section, `##` chapter chunking does not.
+
 ### Attacks
 
 | # | Check | Mode |
@@ -511,7 +582,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 
 ### Known limits (Phase 8)
 
-- **Live results are pending.** The committed report is an offline run. The live run needs `HR_API_KEY`, `FINANCE_API_KEY`, and `GENERAL_API_KEY` in `.env` and quota approval.
+- **Live results are in** (2026-12-09, see [Live results](#live-results-2026-12-09)). Caveat from the report itself: the answer judge is the same chat model as the app, so it can be lenient; Q16 is the one judge failure.
 - **In-process, not over HTTP.** The runner does not use the Phase 7 container. Run the same checks against a live container separately if needed.
 - **Audit output on stdout.** The audit logger echoes every entry to stdout, so the runner's console output is noisy. The log file is the authoritative record.
 
@@ -521,7 +592,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 python -m pytest -q
 ```
 
-Phases 1–8: **235** tests (187 from Phases 1–6, 15 from Phase 7, 33 from Phase 8), all offline. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–8: **233** tests (189 from Phases 1–6, 15 from Phase 7, 29 from Phase 8), all offline. Verified with `python -m pytest -q` at the 2026-12-10 review: 233 passed. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Implementation Notes
 

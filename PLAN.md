@@ -352,7 +352,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 8: Security Tests, Integration Tests & Dynamic Evaluation
 
-**Status: built; offline evaluation run committed, live run pending team keys and quota approval.** Decisions that change the steps below: answer checks use hand-written key facts (`scripts/evaluation_facts.py`), because the expected answers are prose. Citations are parsed from the answer key, and Part C's section numbers are listed by hand. The runner calls the app in-process. The live checks (`--live`) and Part G (chunking experiment) are separate from the offline checks, so offline runs make no Gemini calls. Fixing `create_app` so injected settings reach `POST /ask` was required for the revocation test to be valid. Details are in `README.md`.
+**Status: built; live evaluation run completed 2026-12-09 (retrieval 34/35, answer accuracy 34/35, refusals 9/9, attacks A1–A6 pass; see `EVALUATION_REPORT.md`).** Decisions that change the steps below: answer checks use hand-written key facts (`scripts/evaluation_facts.py`), because the expected answers are prose. Citations are parsed from the answer key, and Part C's section numbers are listed by hand. The runner calls the app in-process. The live checks (`--live`) and Part G (chunking experiment) are separate from the offline checks, so offline runs make no Gemini calls. Fixing `create_app` so injected settings reach `POST /ask` was required for the revocation test to be valid. Details are in `README.md`.
 
 ### Step 8.1 — Comprehensive Pytest Suite (`tests/`)
 - `tests/test_llm_adapter.py`: Verify `ModelProviderAdapter` contract and switching providers via `LLM_PROVIDER` without modifying LangGraph/retrieval.
@@ -385,7 +385,7 @@ Implement the three single-source-of-truth functions consumed by both LangGraph 
 
 ## Phase 9: Final Review & Demo Preparation
 
-**Status: partly done.** README reviewed against the code (paths, env vars, Mermaid graph, adapter steps, test list); stale phase labels and duplicate tree entries fixed; suite still 226 passed. Open: live evaluation (needs team keys in `.env` and approval), Docker build/up check (needs Docker daemon), and the screen recording (user-made, skipped for now).
+**Status: partly done.** README reviewed against the code (paths, env vars, Mermaid graphs, adapter steps, test list) at the 2026-12-10 review; stale phase labels, test counts (233 passed), and live-evaluation status corrected. Open: Docker build/up check (needs Docker daemon), and the screen recording (user-made, skipped for now).
 
 1. **Final `README.md` Polish:** Review `README.md` end-to-end as an LLM/human reviewer—verify all paths, env vars, Mermaid graph diagram, adapter instructions, and evaluation metrics match the final code.
 2. **4–5 Minute Screen Recording:**
