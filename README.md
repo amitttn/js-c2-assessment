@@ -2,7 +2,7 @@
 
 A single FastAPI backend that answers employee questions from the company's Markdown knowledge base. Each answer cites its document and section. Users only see what their team is allowed to see. The same retrieval and access-control logic is exposed through `POST /ask` (REST) and an MCP server at `/mcp` (Claude).
 
-> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The live evaluation was run on 2026-12-09 — see [Live results](#live-results-2026-12-09) below and `EVALUATION_REPORT.md` (retrieval 34/35, answer accuracy 34/35, refusals 9/9, attacks A1–A6 all pass). The offline suite passes with **233 tests**. Still open: a `docker build` / `docker compose up` check (no Docker daemon in the development environment) and the demo recording (Phase 9).
+> **Status:** Phases 1–8 built (config, auth, audit, SQLite/FAISS, ingestion, ACL-enforced hybrid retrieval, the LangGraph agent behind `POST /ask`, the MCP server at `/mcp`, Docker packaging, and the evaluation runner with access-control tests). The live evaluation was run on 2026-12-09 — see [Live results](#live-results-2026-12-09) below and `EVALUATION_REPORT.md` (retrieval 34/35, answer accuracy 34/35, refusals 9/9, attacks A1–A6 all pass). The offline suite passes with **234 tests**. Still open: a `docker build` / `docker compose up` check (no Docker daemon in the development environment) and the demo recording (Phase 9).
 
 ## System Overview
 
@@ -592,7 +592,7 @@ Indexes `employee_handbook.md` twice, as `##` chapters and as `###` subsections.
 python -m pytest -q
 ```
 
-Phases 1–8: **233** tests (189 from Phases 1–6, 15 from Phase 7, 29 from Phase 8), all offline. Verified with `python -m pytest -q` at the 2026-12-10 review: 233 passed. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
+Phases 1–8: **234** tests (190 from Phases 1–6, 15 from Phase 7, 29 from Phase 8), all offline. Verified with `python -m pytest -q` at the 2026-12-10 review: 234 passed. Ingest, retrieval, and agent tests use hashing embeddings and a scripted chat model (`tests/fakes.py`), so no test calls Gemini. Run `python -m scripts.ingest` separately when you want a live Gemini index; expect several minutes on first build if the API rate-limits.
 
 ## Implementation Notes
 
